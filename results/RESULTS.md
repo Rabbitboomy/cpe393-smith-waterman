@@ -1,0 +1,78 @@
+# Results summary (for the report and slides)
+
+Machine: NVIDIA GeForce RTX 5060 Laptop GPU (Blackwell, CC 12.0, 26 SMs, 8 GB), CUDA 13.3, MSVC 19.44, Windows.
+Full environment: `env_NVIDIA_GeForce_RTX_5060_Laptop_GPU.txt`. Raw data: `bench_raw_*.csv`; medians: `bench_summary_*.csv`.
+
+**Method.** Random DNA pairs from `scripts/gen_seqs.py` with fixed seeds (seq_b = seq_a with 15% substitutions/indels).
+Grid: length {128, 256, 512, 1024, 2048} × batch {256, 1024, 4096} pairs. Every configuration is run 5 times after
+one untimed warm-up; we report the **median**. `total_ms` includes host↔device transfers (H2D + kernel + D2H, device
+allocation excluded); `kernel_ms` does not. GCUPS = cell updates / time, cells = Σ len(a)·len(b).
+CPU baseline: single core, same scoring, MSVC `/O2` (CMake Release).
+
+**Correctness.** Every GPU version produced exactly the CPU scores (integer, byte-identical output) on all 15
+configurations (`correct = 1` in every row), plus the smoke set and a 4096×1000 set.
+
+## Headline (4096 pairs, total time incl. transfers)
+
+| Length | CPU (ms) | v0 | v1 | v2 | v3 | v4 | best speedup |
+|---|---|---|---|---|---|---|---|
+| 128  | 81.5    | 1.23 | 1.05 | 1.27 | **0.37** | 0.59 | 221× (v3) |
+| 256  | 327.6   | 2.90 | 2.51 | 3.93 | 1.18 | **0.97** | 336× (v4) |
+| 512  | 1304.2  | 8.54 | 6.98 | 14.33 | 3.30 | **3.18** | 411× (v4) |
+| 1024 | 5241.8  | 32.96 | 25.55 | 54.70 | 12.00 | **11.63** | 451× (v4) |
+| 2048 | 20799.1 | 154.48 | 117.62 | 229.79 | 44.69 | **44.26** | **470× (v4)** |
+
+Throughput at 4096 × 2048: CPU 0.83 GCUPS → v0 111 → v1 146 → v2 75 → v3 385 → v4 388 GCUPS.
+The proposal expected 10–50×; the result is far higher because the baseline is one scalar CPU core.
+
+## What each optimization did (kernel time, 4096 × 2048 unless noted)
+
+**v0 → v1, shared memory: 1.31× faster** (152.5 → 116.1 ms). The three rotating diagonals move from global to
+shared memory. The gain grows with batch size (1.15× at 256×512, 1.32× at 4096×1024): with a small batch v0's
+global scratch is small enough to stay in cache, with a large one it is not (4096 pairs × 3 × 2049 × 4 B ≈ 100 MB).
+_Confirm with Nsight Compute: L2 hit rate and DRAM throughput, v0 vs v1._
+
+**v1 → v2, constant-memory score table: 0.51× (2× SLOWER)** (116.1 → 227.9 ms). A negative result we keep on
+purpose. The constant cache is fast only when all threads of a warp read the same address (broadcast); here each
+thread looks up its own (a_i, b_j) entry, so a warp's reads are split into several serialized accesses, replacing a
+single compare instruction. The table only buys flexibility (arbitrary substitution matrices), not speed.
+_Confirm with Nsight Compute: constant-cache / "IMC miss" stall reasons for v2._
+
+**v1 → v3, warp shuffle and a new mapping: 2.69× faster** (116.1 → 43.1 ms). One warp per pair; lane t owns 4 rows
+of a 128-row strip and runs one step behind lane t−1; the value from the row above arrives by `__shfl_up_sync`
+(register to register). This removes v1's `__syncthreads()` after every anti-diagonal (≈ n + m block barriers per
+pair) and the shared-memory traffic; 4 rows per lane let one shuffle and one load serve 4 cells. v3 scores by
+comparison because v2 showed the table is slower. Speedup over v1 grows with work: 1.78× (256×512), 2.05×
+(1024×1024), 2.69× (4096×2048).
+_Design iteration worth one sentence in the report:_ a first v3 (1 row per lane, constant table, row buffer in shared
+memory) was 2–3× slower than v1 at large sizes; fixing those three points gave the version above.
+
+**v3 → v4, streams: ≈ 1.01× (no meaningful gain), and slower on tiny inputs.** The batch is split into ≤ 4 chunks of
+≥ 1024 pairs on 3 streams, issued breadth-first. Overlap does happen: the sum of per-chunk kernel times is 2.3× the
+total time at 4096×2048 (100.7 ms vs 44.3 ms), so chunks run concurrently. But transfers are only ~1–3% of v3's total
+time (44.7 − 43.1 = 1.5 ms), so hiding them can save at most that much (Amdahl's law): measured gain 1–4% for
+lengths ≥ 512 (20% at length 256, a sub-millisecond run where noise is large). At 4096×128 v4 is slower (0.59 vs 0.37 ms) because stream/event overhead dominates sub-millisecond runs.
+Smith-Waterman is compute-bound (O(n·m) work on O(n+m) data). Hardware note: the GPU has one copy engine, so H2D and
+D2H cannot overlap each other; a first depth-first version of v4 serialized the chunks for exactly that reason.
+_Confirm with Nsight Systems timeline (`nsys_v4`): copies overlapping kernels._
+
+## Scaling observations
+- Small batches underuse the GPU: at 256 pairs v3 has only 256 warps (≈ 10 per SM), so 256×2048 reaches
+  228 GCUPS vs 385 GCUPS at 4096×2048.
+- Short sequences are dominated by fixed overheads (launch, transfer latency): at length 128 every version stays below
+  ~70 GCUPS except v3/v4 with 4096 pairs.
+
+## Figures (`results/plots/`, PNG for slides, PDF for LaTeX)
+| File | Use |
+|---|---|
+| `fig_speedup_vs_len` | required speedup plot across input sizes (4096 pairs) |
+| `fig_versions_gcups` | required before/after comparison: kernel GCUPS of v0–v4 at 4096 × 2048 |
+| `fig_runtime_vs_len` | runtime vs length, log-log |
+| `fig_speedup_vs_batch` | effect of batch size at length 2048 |
+
+## Limitations (for the report)
+- Score only on the GPU; traceback (alignment recovery) not implemented.
+- Stage two (one long pair, tiled) was scoped out, so the proposal's 1,000,000-letter claim is not tested; v1/v2 are
+  limited by shared memory to ≈ 8,400 letters, v3/v4 by memory for the row buffer only.
+- Random sequences only (no NCBI data); linear gap penalty only.
+- All numbers from one laptop GPU; the laptop's power/thermal state can shift absolute timings by a few percent.
