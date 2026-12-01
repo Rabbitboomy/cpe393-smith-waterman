@@ -1,4 +1,4 @@
-// gpu_v1.cu — owner: Titiwut.
+// gpu_v1.cu — shared-memory anti-diagonal kernel.
 // v0 + SHARED MEMORY. The only change from v0: the three rotating anti-diagonal
 // buffers live in the block's shared memory instead of a global scratch array.
 // Everything else (mapping, loop, boundaries, atomicMax) is identical, so the
@@ -11,12 +11,12 @@
 //
 // Cost / limit: 3 * (max_a + 1) * 4 bytes of shared memory per block.
 //   max_a = 1000 -> ~12 KB, 2048 -> ~24 KB. Above 48 KB we opt in to the larger
-//   limit (RTX 5060: 99 KB -> max_a ~ 8400). Longer sequences belong to stage two.
+//   limit (RTX 5060: 99 KB -> max_a ~ 8400).
 #include "sw_gpu.h"
 
 namespace {
 
-constexpr int kThreads = 128;  // keep equal to v0 for a fair comparison
+constexpr int kThreads = 128;  // same block size as v0
 
 __global__ void sw_kernel_v1(DeviceBatch d) {
     extern __shared__ int smem[];  // 3 * (max_a + 1) ints, sized at launch

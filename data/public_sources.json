@@ -1,0 +1,14 @@
+[
+  {
+    "accession": "NC_000913.3",
+    "organism": "Escherichia coli K-12 MG1655",
+    "source_url": "https://www.ncbi.nlm.nih.gov/nuccore/NC_000913.3",
+    "fasta_url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=NC_000913.3&rettype=fasta&retmode=text"
+  },
+  {
+    "accession": "NC_007779.1",
+    "organism": "Escherichia coli K-12 W3110",
+    "source_url": "https://www.ncbi.nlm.nih.gov/nuccore/NC_007779.1",
+    "fasta_url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=NC_007779.1&rettype=fasta&retmode=text"
+  }
+]

@@ -1,4 +1,4 @@
-// gpu_v4.cu — owner: Titiwut (originally assigned to Puwanut; reassigned Nov 30).
+// gpu_v4.cu — stream pipeline using the v3 kernel.
 // v3 kernel + STREAMS. A large batch is split into chunks of >= kMinChunk pairs
 // (at most kMaxChunks), issued round-robin on kStreams CUDA streams. Each chunk does
 //     H2D (its sequences + offsets)  ->  v3 kernel  ->  D2H (its scores)
@@ -6,15 +6,14 @@
 // being copied. Host buffers are pinned (cudaMallocHost), which async copies
 // need in order to overlap with kernels.
 //
-// Chunks must stay large: a warp's runtime does not shrink with the batch, so a
-// small chunk leaves the GPU idle (first attempt, 8 chunks of 32-512 pairs, was
-// 1.2-8x slower than v3). Batches below 2 * kMinChunk run as a single chunk.
+// A warp's runtime does not shrink with the batch, so small chunks underuse the
+// GPU. Batches below 2 * kMinChunk run as a single chunk.
 // Transfers are only ~2% of the runtime here, which bounds what overlap can save.
 //
 // Hardware note: the RTX 5060 Laptop has ONE copy engine (asyncEngineCount = 1),
 // so copies overlap with kernels but H2D and D2H cannot overlap each other.
 //
-// Timing (differs from run_simple, state this in the report):
+// Timing (differs from run_simple):
 //   total_ms  = start of the first H2D -> end of the last D2H (whole pipeline)
 //   kernel_ms = SUM of the per-chunk kernel times (events around each launch);
 //               with overlap this can exceed the kernels' wall time.
@@ -103,7 +102,7 @@ void setup(const sw::PackedBatch& hb) {
 
 }  // namespace
 
-GpuResult sw_gpu_v4(const sw::PackedBatch& hb, int* scores_host) {
+static GpuResult run_pipeline(const sw::PackedBatch& hb, int* scores_host, bool interleave) {
     setup(hb);
     DeviceBatch& d = g.d;
 
@@ -112,13 +111,7 @@ GpuResult sw_gpu_v4(const sw::PackedBatch& hb, int* scores_host) {
     CUDA_CHECK(cudaEventRecord(g.t_begin, 0));
     const size_t nch = g.chunks.size();
 
-    // Issue BREADTH-FIRST: all uploads, then all kernels, then all downloads.
-    // With a single copy engine, depth-first issue (copy, kernel, copy per chunk)
-    // queues chunk c's D2H, which must wait for chunk c's kernel, in front of
-    // chunk c+1's H2D, so the chunks end up serialised (measured: sum of kernel
-    // times ~= total time). Breadth-first keeps the copy engine busy with uploads
-    // while the first kernels run, and lets kernels from different streams overlap.
-    for (size_t c = 0; c < nch; ++c) {
+    auto upload = [&](size_t c) {
         const Chunk& ch = g.chunks[c];
         cudaStream_t s = g.streams[c % kStreams];
         const size_t ni = sizeof(int) * ch.n;
@@ -128,8 +121,8 @@ GpuResult sw_gpu_v4(const sw::PackedBatch& hb, int* scores_host) {
         CUDA_CHECK(cudaMemcpyAsync(d.a_len + ch.p0, g.h_alen + ch.p0, ni, cudaMemcpyHostToDevice, s));
         CUDA_CHECK(cudaMemcpyAsync(d.b_off + ch.p0, g.h_boff + ch.p0, ni, cudaMemcpyHostToDevice, s));
         CUDA_CHECK(cudaMemcpyAsync(d.b_len + ch.p0, g.h_blen + ch.p0, ni, cudaMemcpyHostToDevice, s));
-    }
-    for (size_t c = 0; c < nch; ++c) {
+    };
+    auto launch = [&](size_t c) {
         const Chunk& ch = g.chunks[c];
         cudaStream_t s = g.streams[c % kStreams];
         DeviceBatch view = d;  // the chunk's pairs: same sequence arrays, shifted per-pair arrays
@@ -143,6 +136,15 @@ GpuResult sw_gpu_v4(const sw::PackedBatch& hb, int* scores_host) {
         launch_v3(view, g.row_scratch + size_t(ch.p0) * (d.max_b + 1), s);
         CUDA_CHECK(cudaGetLastError());
         CUDA_CHECK(cudaEventRecord(g.k_end[c], s));
+    };
+    if (interleave) {
+        // Launch each chunk immediately after its upload. Downloads stay last
+        // so they cannot block later uploads on a single copy engine.
+        for (size_t c = 0; c < nch; ++c) { upload(c); launch(c); }
+    } else {
+        // Preserve the breadth-first schedule used for the recorded v4 results.
+        for (size_t c = 0; c < nch; ++c) upload(c);
+        for (size_t c = 0; c < nch; ++c) launch(c);
     }
     for (size_t c = 0; c < nch; ++c) {
         const Chunk& ch = g.chunks[c];
@@ -162,4 +164,12 @@ GpuResult sw_gpu_v4(const sw::PackedBatch& hb, int* scores_host) {
     }
     std::memcpy(scores_host, g.h_scores, sizeof(int) * hb.n());
     return r;
+}
+
+GpuResult sw_gpu_v4(const sw::PackedBatch& hb, int* scores_host) {
+    return run_pipeline(hb, scores_host, false);
+}
+
+GpuResult sw_gpu_streamed(const sw::PackedBatch& hb, int* scores_host) {
+    return run_pipeline(hb, scores_host, true);
 }

@@ -70,7 +70,8 @@ chart therefore uses total time for every version.
 
 **P9. Correctness first.**
 W10: "a fast wrong answer is useless". Scores are integers, so every GPU version must match the CPU byte-for-byte; we
-ran `verify.py` before every merge and the benchmark checks every configuration (90/90 correct).
+ran `verify.py` before every merge and the benchmark checks every configuration (75/75 GPU configurations correct;
+90 summary rows when the CPU is included).
 
 ## 3. What we conclude
 

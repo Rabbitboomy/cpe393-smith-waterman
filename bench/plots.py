@@ -28,8 +28,10 @@ STYLE = {
     "v2": dict(color="#00b894", marker="D", linestyle="-", label="v2 + constant mem"),
     "v3": dict(color="#f2a600", marker="v", linestyle="-", label="v3 + warp shuffle"),
     "v4": dict(color="#ee7fac", marker="P", linestyle="-", label="v4 + streams"),
+    "tiled": dict(color="#8e44ad", marker="X", linestyle="-", label="tiled long pair"),
+    "streamed": dict(color="#0097a7", marker="*", linestyle="-", label="interleaved streams"),
 }
-ORDER = ["cpu", "v0", "v1", "v2", "v3", "v4"]
+ORDER = ["cpu", "v0", "v1", "v2", "v3", "v4", "tiled", "streamed"]
 
 plt.rcParams.update({
     "font.size": 9, "axes.titlesize": 10, "axes.labelsize": 9, "legend.fontsize": 8,
@@ -61,7 +63,11 @@ def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     rows = load(sys.argv[1])
-    out_dir = os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), "plots")
+    datasets = {r["dataset"] for r in rows if "dataset" in r}
+    if len(datasets) > 1:
+        sys.exit("plot one dataset at a time")
+    folder = "plots_" + next(iter(datasets)) if datasets else "plots"
+    out_dir = os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), folder)
     os.makedirs(out_dir, exist_ok=True)
     gpu = rows[0]["gpu"]
     versions = [v for v in ORDER if any(r["version"] == v for r in rows)]
@@ -89,7 +95,7 @@ def main():
 
     # 2. speedup vs length (largest batch)
     gpu_versions = [v for v in versions if v != "cpu"]
-    if "cpu" in versions:
+    if "cpu" in versions and gpu_versions:
         fig, ax = plt.subplots(figsize=(3.5, 3.4))
         for v in gpu_versions:
             xs = [L for L in lens if (big_batch, L) in by[v]]
@@ -124,6 +130,9 @@ def main():
     # of overlapping per-chunk kernel times and would understate its throughput.
     key = (big_batch, long_len)
     vs = [v for v in gpu_versions if key in by[v]]
+    if not vs:
+        print(f"GPU: {gpu}. Wrote CPU runtime figure only.")
+        return
     vals = [by[v][key]["gcups_total"] for v in vs]
     fig, ax = plt.subplots(figsize=(3.5, 2.6))
     bars = ax.bar(range(len(vs)), vals, color=[STYLE[v]["color"] for v in vs], width=0.6,
@@ -138,8 +147,7 @@ def main():
     ax.set_ylim(0, max(vals) * 1.15)
     save(fig, out_dir, "fig_versions_gcups")
 
-    print(f"\nGPU: {gpu}. Captions: state that runtimes are medians of the repeats and include H2D/D2H"
-          f" transfers (all four figures).")
+    print(f"\nGPU: {gpu}. Runtimes are medians of the repeats and include H2D/D2H transfers.")
 
 
 if __name__ == "__main__":

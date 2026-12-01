@@ -1,17 +1,14 @@
-// gpu_v2.cu — owner: Titiwut.
+// gpu_v2.cu — constant-memory substitution table.
 // v1 + CONSTANT MEMORY. The only change from v1: the substitution score comes
 // from a 5x5 table in __constant__ memory (c_score[code_a * 5 + code_b]) instead
 // of the inline comparison (a == b ? MATCH : MISMATCH).
 //
-// Why a table at all: it lets the same kernel use any substitution matrix
-// (e.g. transition/transversion weights for DNA, BLOSUM62 for proteins) without
-// recompiling. Constant memory is the natural home: tiny, read-only, cached.
+// The host fills the table with the shared match/mismatch scoring rule.
+// The table is small, read-only, and cached in constant memory.
 //
-// Expected effect on speed (to be confirmed with Nsight Compute): small or even
-// negative. The constant cache is fast only when all threads of a warp read the
-// SAME address (broadcast). Here each thread looks up its own (a_i, b_j) pair, so
-// a warp touches up to 5 different entries and the reads are serialised, while
-// the comparison it replaces cost a single instruction.
+// A uniform warp lookup is broadcast. Here each thread looks up its own
+// (a_i, b_j) pair, so a warp can touch up to 25 entries and the reads are
+// serialised, replacing a single comparison instruction.
 #include "sw_gpu.h"
 
 namespace {

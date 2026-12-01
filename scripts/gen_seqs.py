@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic DNA pair generator. Owner: Hein.
+"""Deterministic DNA pair generator.
 
 Writes the team input format: pair_id <TAB> seq_a <TAB> seq_b, one pair per line.
 The same --seed always produces byte-identical files, so a grader can regenerate

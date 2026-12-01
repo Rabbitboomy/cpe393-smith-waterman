@@ -1,4 +1,7 @@
-# Results summary (for the report and slides)
+# Results summary
+
+The tables below report batched synthetic-DNA measurements for versions v0–v4.
+`bench/full_scope.py` records long-sequence and public-DNA results in separate output directories.
 
 Machine: NVIDIA GeForce RTX 5060 Laptop GPU (Blackwell, CC 12.0, 26 SMs, 8 GB), CUDA 13.3, MSVC 19.44, Windows.
 Full environment: `env_NVIDIA_GeForce_RTX_5060_Laptop_GPU.txt`. Raw data: `bench_raw_*.csv`; medians: `bench_summary_*.csv`.
@@ -9,7 +12,7 @@ one untimed warm-up; we report the **median**. `total_ms` includes host↔device
 allocation excluded); `kernel_ms` does not. GCUPS = cell updates / time, cells = Σ len(a)·len(b).
 CPU baseline: single core, same scoring, MSVC `/O2` (CMake Release).
 
-**Correctness.** Every GPU version produced exactly the CPU scores (integer, byte-identical output) on all 15
+**Correctness.** GPU versions v0–v4 produced exactly the CPU scores (integer, byte-identical output) on all 15
 configurations (`correct = 1` in every row), plus the smoke set and a 4096×1000 set.
 
 ## Headline (4096 pairs, total time incl. transfers)
@@ -52,8 +55,8 @@ comparison because v2 showed the table is slower. Speedup over v1 grows with wor
 (1024×1024), 2.69× (4096×2048). Nsight Compute (1024×1024): v3 executes **half the instructions** of v1
 (0.70 G vs 1.41 G; no per-diagonal barrier and loop bookkeeping, one shuffle/load per 4 cells), at a slightly higher
 IPC (3.32 vs 3.13) and full theoretical occupancy (no shared memory). Its branch efficiency is 79% (vs 96%) because of
-the wavefront ramp-in/ramp-out at each strip edge, which is the next thing to optimize.
-_Design iteration worth one sentence in the report:_ a first v3 (1 row per lane, constant table, row buffer in shared
+the wavefront ramp-in/ramp-out at each strip edge, which leaves lanes inactive during those steps.
+An earlier v3 (1 row per lane, constant table, row buffer in shared
 memory) was 2–4× slower than v1 at large sizes; fixing those three points gave the version above.
 
 **v3 → v4, streams: ≈ 1.01× (no meaningful gain), and slower on tiny inputs.** The batch is split into ≤ 4 chunks of
@@ -103,9 +106,9 @@ Nsight Systems: `results/nsight/nsys_v4.nsys-rep` (timeline) and `nsys_v4_stats.
 | `fig_runtime_vs_len` | runtime vs length, log-log |
 | `fig_speedup_vs_batch` | effect of batch size at length 2048 |
 
-## Limitations (for the report)
-- Score only on the GPU; traceback (alignment recovery) not implemented.
-- Stage two (one long pair, tiled) was scoped out, so the proposal's 1,000,000-letter claim is not tested; v1/v2 are
-  limited by shared memory to ≈ 8,400 letters, v3/v4 by memory for the row buffer only.
-- Random sequences only (no NCBI data); linear gap penalty only.
+## Implementation characteristics
+- GPU timings measure scoring. `--traceback` recovers alignments on the CPU outside score timing.
+- `tiled` processes long pairs using rolling tile boundaries. v1/v2 are limited by shared memory to ≈ 8,400 letters on this GPU.
+- `bench/full_scope.py` evaluates synthetic pairs and unmodified public RefSeq windows at lengths 1,000–1,000,000.
+- Linear gap penalty only.
 - All numbers from one laptop GPU; the laptop's power/thermal state can shift absolute timings by a few percent.

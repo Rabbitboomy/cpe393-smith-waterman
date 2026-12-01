@@ -1,4 +1,4 @@
-// main_cpu.cpp — sw_cpu entry point. Owner: Hein.
+// main_cpu.cpp — sw_cpu entry point.
 #include <chrono>
 #include <vector>
 
@@ -20,5 +20,6 @@ int main(int argc, char** argv) {
         sw::emit_timing("cpu", pairs.size(), seq_len, r, ms, ms);
     }
     sw::write_scores(args.out, pairs, scores);
+    if (!args.traceback.empty()) sw_write_tracebacks(args.traceback, pairs, scores);
     return 0;
 }

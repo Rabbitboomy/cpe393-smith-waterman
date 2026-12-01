@@ -47,6 +47,8 @@ profiler), a warp-per-pair mapping with warp shuffles (2.69$\times$ over the sha
 of length 2048, including host--device transfers. Nsight Compute shows the kernel is limited by latency and
 synchronization rather than DRAM bandwidth, which explains why removing barriers paid off more than moving data
 on-chip. A database-search use case finds all hidden homologs among 20{,}000 sequences in 56~ms.
+The implementation also includes tiled long-pair scoring, CPU alignment recovery and a reproducible public-DNA
+evaluation workflow.
 Code, data generators, raw results and profiler reports: \repo.
 \end{abstract}
 
@@ -93,8 +95,9 @@ correctness is checked by an exact comparison with no tolerance.
 
 The CPU baseline is a single-threaded C++ implementation that fills the matrix row by row and keeps only the previous
 row, so memory is $O(m)$ and time is $O(nm)$. It is compiled with MSVC \texttt{/O2} and runs on one core; it is the
-reference for both correctness and speedup. We compute the score only; recovering the alignment itself (traceback)
-is sequential and is outside the scope of this work.
+reference for both correctness and speedup. Timings measure scoring only. Optional CPU alignment recovery finds local
+endpoints with rolling rows and recovers the path by linear-space divide and conquer. It runs after score timing
+and outputs scores, aligned sequences and zero-based half-open coordinates.
 
 \section{CUDA Design}
 \subsection{Parallelism: anti-diagonal wavefront}
@@ -218,7 +221,8 @@ with 15\% random substitutions, insertions and deletions, so pairs actually alig
 $\{128, 256, 512, 1024, 2048\}$ and batch sizes $\{256, 1024, 4096\}$ pairs.
 
 \textbf{Correctness.} For every configuration, every GPU version's scores are compared with the CPU scores
-byte-for-byte. All 90 GPU runs (5 versions $\times$ 15 configurations) matched exactly.
+byte-for-byte. All 75 GPU configurations (5 versions $\times$ 15 configurations, with 5 timed repeats each) matched
+the CPU in the recorded stage-one sweep. The original harness compared final outputs after the repeated runs.
 
 \textbf{Timing.} GPU times are measured with CUDA events after one untimed warm-up run; device allocation is
 excluded. \emph{Total} time covers host-to-device copy, kernel and device-to-host copy; \emph{kernel} time covers
@@ -344,15 +348,24 @@ over the shared-memory version. Two textbook optimizations did not pay off for r
 constant memory requires uniform access within a warp, and streams can only hide transfers that matter. Nsight also
 corrected one of our own explanations, a reminder to measure rather than assume.
 
-\textbf{Limitations and future work.} We compute scores only; traceback is not implemented. The planned tiled kernel
-for one very long pair (passing boundary rows and columns between tiles) was scoped out, so the proposal's
-1{,}000{,}000-letter case is untested; v1/v2 are limited to about 8{,}400 letters by shared memory, and v3/v4 only by
-memory for the row buffer. Inputs are random DNA with linear gap penalties. All results come from one GPU; running
+\textbf{Long-sequence alignment and evaluation.} The tiled path assigns one block to each $256\times256$
+tile and launches tile anti-diagonals in dependency order. Each tile uses three shared-memory cell diagonals and
+passes bottom/right boundaries to the next frontier, including the corner entries. Two rolling frontiers use
+$4\cdot257\cdot\lceil\min(n,m)/256\rceil$ integers, about 16~MB at a million bases; they do not store the full matrix.
+Optional CPU traceback recovers alignments in linear working memory, outside scoring measurements. The evaluation runner
+prepares lengths $10^3,10^4,10^5,10^6$ at batches 1 and 4 for synthetic inputs and unmodified windows from versioned
+NCBI RefSeq records NC\_000913.3 and NC\_007779.1, recording hashes and window coordinates. An alternative stream
+schedule issues each upload with its kernel and keeps downloads last; a trace checker measures actual copy/compute
+overlap. The performance tables in this report cover batched synthetic DNA of length 128--2048 using versions
+v0--v4. v1/v2 are limited to about 8{,}400 letters by shared memory on the measured GPU. The implementation uses
+linear gap penalties. The reported performance results come from one GPU; running
 the same sweep on other architectures, comparing with an optimized multi-core CPU baseline, and using affine gaps or
 the DPX instructions of newer GPUs are natural next steps.
 
 \textbf{Team contributions.} Titiwut Phokaeo: repository and shared interfaces, CPU reference, CUDA kernels
-v0--v4, benchmark and profiling. Hein Min Thu: report sections on the baseline and CUDA design, slides. Puwanut
+v0--v4, benchmark and profiling. Hein Min Thu: tiled long-pair CUDA alignment, CPU traceback, public-DNA preparation
+and benchmark workflow, stream scheduling and overlap analysis, report sections on the baseline and CUDA design,
+slides. Puwanut
 Theeranuluk: report introduction, setup, results and conclusion, report assembly, slides.
 
 \bibliographystyle{IEEEtran}

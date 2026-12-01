@@ -1,4 +1,4 @@
-// gpu_common.cu — owner: Titiwut.
+// gpu_common.cu — device allocation and batch transfers.
 #include "gpu_common.cuh"
 
 DeviceBatch alloc_device(const sw::PackedBatch& hb) {

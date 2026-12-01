@@ -1,4 +1,4 @@
-// devinfo.cu — prints the GPU/driver/runtime facts the report must state.
+// devinfo.cu — prints GPU, driver, and CUDA runtime information.
 //   devinfo          human-readable summary of every visible GPU
 //   devinfo --name   just the name of GPU 0 (bench script uses this as a CSV column)
 #include <cuda_runtime.h>

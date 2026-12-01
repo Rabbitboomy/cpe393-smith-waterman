@@ -1,6 +1,6 @@
-// gpu_v0.cu — owner: Titiwut.
+// gpu_v0.cu — global-memory anti-diagonal baseline.
 // Naive anti-diagonal kernel, global memory only. This is the "before" in every
-// before/after comparison: keep it simple and do not optimize it quietly.
+// before/after comparison with the optimized versions.
 //
 // Mapping:
 //   - one block per pair (blockIdx.x = pair index)

@@ -34,7 +34,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--in", dest="inp", required=True)
     ap.add_argument("--golden", help="reference scores; if omitted, sw_cpu is run")
-    ap.add_argument("--versions", default="v0,v1,v2,v3,v4")
+    ap.add_argument("--versions", default="v0,v1,v2,v3,v4,tiled,streamed")
     ap.add_argument("--bin-dir", default=os.path.join(ROOT, "build", "bin"))
     args = ap.parse_args()
 

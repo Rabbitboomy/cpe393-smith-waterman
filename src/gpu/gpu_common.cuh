@@ -1,5 +1,4 @@
 // gpu_common.cuh — host-side plumbing shared by every kernel version.
-// Owner: Titiwut. Kernel files should not need to touch this.
 #pragma once
 
 #include <cuda_runtime.h>

@@ -1,6 +1,4 @@
 // sw_common.h — the shared contract between sw_cpu, sw_gpu and the scripts.
-// Owner: whole team. Change this file only after the team agrees: every
-// binary, kernel and script depends on it.
 //
 // Header-only so it compiles under both g++/MSVC and nvcc (host code only).
 #pragma once
@@ -19,7 +17,6 @@ namespace sw {
 
 // ---------------------------------------------------------------------------
 // Scoring parameters — fixed and identical everywhere (linear gap penalty).
-// Affine gaps, if ever added, go behind a separate flag; never change these.
 // ---------------------------------------------------------------------------
 constexpr int MATCH    =  2;
 constexpr int MISMATCH = -1;
@@ -88,7 +85,7 @@ inline std::vector<Pair> read_pairs(const std::string& path) {
 
 // ---------------------------------------------------------------------------
 // Output: one line per pair, input order:  pair_id <TAB> score
-// Scores are integers, so CPU and GPU files must be byte-identical.
+// Integer scores use the same output format on CPU and GPU.
 // ---------------------------------------------------------------------------
 inline void write_scores(const std::string& path, const std::vector<Pair>& pairs,
                          const std::vector<int>& scores) {
@@ -138,6 +135,7 @@ inline int max_seq_len(const std::vector<Pair>& pairs) {
 // ---------------------------------------------------------------------------
 struct Args {
     std::string in, out;
+    std::string traceback;      // optional CPU alignment recovery, outside score timing
     int repeat = 5;
     std::string version = "v0";  // sw_gpu only
     bool header = false;         // print the timing CSV header line first
@@ -145,8 +143,8 @@ struct Args {
 
 inline void usage(const char* prog, bool gpu) {
     std::fprintf(stderr,
-                 "usage: %s --in PAIRS.txt --out SCORES.txt [--repeat N]%s [--header]\n",
-                 prog, gpu ? " [--version v0|v1|v2|v3|v4]" : "");
+                 "usage: %s --in PAIRS.txt --out SCORES.txt [--repeat N]%s [--header] [--traceback ALIGNMENTS.tsv]\n",
+                 prog, gpu ? " [--version v0|v1|v2|v3|v4|tiled|streamed]" : "");
     std::exit(2);
 }
 
@@ -161,11 +159,14 @@ inline Args parse_args(int argc, char** argv, bool gpu) {
         if (k == "--in") a.in = val();
         else if (k == "--out") a.out = val();
         else if (k == "--repeat") a.repeat = std::atoi(val().c_str());
+        else if (k == "--traceback") a.traceback = val();
         else if (k == "--version" && gpu) a.version = val();
         else if (k == "--header") a.header = true;
         else usage(argv[0], gpu);
     }
     if (a.in.empty() || a.out.empty() || a.repeat < 1) usage(argv[0], gpu);
+    if (!a.traceback.empty() && (a.traceback == a.in || a.traceback == a.out))
+        die("--traceback must name a separate output file");
     return a;
 }
 

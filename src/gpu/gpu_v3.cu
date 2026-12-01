@@ -1,4 +1,4 @@
-// gpu_v3.cu — owner: Titiwut (originally assigned to Puwanut; reassigned Nov 30).
+// gpu_v3.cu — warp-per-pair kernel with register strips.
 // WARP SHUFFLE. Different thread mapping from v0-v2:
 //
 //   - one WARP per pair (4 warps = 4 pairs per block); no __syncthreads at all

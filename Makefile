@@ -23,20 +23,20 @@ NVCCFLAGS ?= -O3 -lineinfo -std=c++17 $(GENCODE)
 CXXFLAGS  ?= -O3 -std=c++17 -Wall -Wextra
 
 BIN := build/bin
-GPU_SRC := src/gpu/main_gpu.cu src/gpu/gpu_common.cu $(wildcard src/gpu/gpu_v*.cu)
+GPU_SRC := src/gpu/main_gpu.cu src/gpu/gpu_common.cu $(wildcard src/gpu/gpu_v*.cu) src/gpu/gpu_tiled.cu src/cpu/cpu_traceback.cpp
 
 .PHONY: all cpu gpu smoke clean
 all: cpu gpu $(BIN)/devinfo
 cpu: $(BIN)/sw_cpu
 gpu: $(BIN)/sw_gpu
 
-$(BIN)/sw_cpu: src/cpu/main_cpu.cpp src/cpu/cpu_sw.cpp src/cpu/cpu_sw.h include/sw_common.h
+$(BIN)/sw_cpu: src/cpu/main_cpu.cpp src/cpu/cpu_sw.cpp src/cpu/cpu_traceback.cpp src/cpu/cpu_sw.h include/sw_common.h
 	@mkdir -p $(BIN)
-	$(CXX) $(CXXFLAGS) -Iinclude -Isrc/cpu src/cpu/main_cpu.cpp src/cpu/cpu_sw.cpp -o $@
+	$(CXX) $(CXXFLAGS) -Iinclude -Isrc/cpu src/cpu/main_cpu.cpp src/cpu/cpu_sw.cpp src/cpu/cpu_traceback.cpp -o $@
 
-$(BIN)/sw_gpu: $(GPU_SRC) src/gpu/sw_gpu.h src/gpu/gpu_common.cuh include/sw_common.h
+$(BIN)/sw_gpu: $(GPU_SRC) src/gpu/sw_gpu.h src/gpu/gpu_common.cuh include/sw_common.h include/sw_tile.h src/cpu/cpu_sw.h
 	@mkdir -p $(BIN)
-	$(NVCC) $(NVCCFLAGS) -Iinclude -Isrc/gpu $(GPU_SRC) -o $@
+	$(NVCC) $(NVCCFLAGS) -Iinclude -Isrc/gpu -Isrc/cpu $(GPU_SRC) -o $@
 
 $(BIN)/devinfo: tools/devinfo.cu
 	@mkdir -p $(BIN)

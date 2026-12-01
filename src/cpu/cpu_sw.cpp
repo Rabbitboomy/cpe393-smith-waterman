@@ -1,6 +1,5 @@
 // cpu_sw.cpp — single-core Smith-Waterman reference (score only).
-// Owner: Hein. Every GPU result is checked against this, so it must be right
-// before anything else matters.
+// GPU results are checked against this reference.
 //
 // Recurrence (linear gap):
 //   H[i][j] = max(0, H[i-1][j-1] + s(a_i, b_j), H[i-1][j] + GAP, H[i][j-1] + GAP)
@@ -31,6 +30,3 @@ int sw_score_cpu(const std::string& a, const std::string& b) {
     }
     return best;
 }
-
-// TODO(Hein): CPU traceback from the best-scoring cell, kept in its own file
-// (e.g. cpu_traceback.cpp) so the scoring path above stays untouched.
