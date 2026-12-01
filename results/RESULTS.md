@@ -54,7 +54,7 @@ comparison because v2 showed the table is slower. Speedup over v1 grows with wor
 IPC (3.32 vs 3.13) and full theoretical occupancy (no shared memory). Its branch efficiency is 79% (vs 96%) because of
 the wavefront ramp-in/ramp-out at each strip edge, which is the next thing to optimize.
 _Design iteration worth one sentence in the report:_ a first v3 (1 row per lane, constant table, row buffer in shared
-memory) was 2–3× slower than v1 at large sizes; fixing those three points gave the version above.
+memory) was 2–4× slower than v1 at large sizes; fixing those three points gave the version above.
 
 **v3 → v4, streams: ≈ 1.01× (no meaningful gain), and slower on tiny inputs.** The batch is split into ≤ 4 chunks of
 ≥ 1024 pairs on 3 streams, issued breadth-first. Overlap does happen: the sum of per-chunk kernel times is 2.3× the
