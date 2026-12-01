@@ -123,6 +123,22 @@ output (exact match), and writes `results/bench_raw_<GPU>.csv` (every run), `res
 (medians, GCUPS, speedup) and `results/env_<GPU>.txt`. Reported values are medians of 5 runs; `total_ms` includes
 host-device transfers, `kernel_ms` does not. A quick check: `python bench/bench.py --quick`.
 
+## Use case: database search
+
+The main real-world use of Smith-Waterman is searching a sequence database for the entries most similar to a
+query (the job of tools such as CUDASW++), and verifying candidate alignments inside read aligners.
+`usecase/db_search.py` runs that workload with our kernels: it scores one query against every database entry in a
+single GPU batch and ranks the hits.
+
+```bash
+python usecase/db_search.py            # 20,000 synthetic DNA sequences (~1,000 bases), GPU v3
+python usecase/db_search.py --cpu      # also time the same search on one CPU core and compare rankings
+python usecase/db_search.py --query-fasta q.fa --db-fasta db.fa   # real DNA sequences in FASTA
+```
+The synthetic database hides known homologs of the query (copies with 5-40% mutations, plus a short piece of the
+query inside unrelated DNA that only a local alignment detects); the script reports whether all of them are ranked
+above every unrelated sequence. This is also the live demo.
+
 ## Benchmark hardware
 
 All reported numbers come from one laptop:
