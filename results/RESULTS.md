@@ -92,6 +92,31 @@ Reports: `results/nsight/ncu_v*.ncu-rep` (open in Nsight Compute) and `ncu_v*.tx
 
 Nsight Systems: `results/nsight/nsys_v4.nsys-rep` (timeline) and `nsys_v4_stats.txt`.
 
+## Stage two: one long pair (`tiled`)
+
+One synthetic pair per length (batch 1), total time incl. transfers. Every GPU score equals the CPU score.
+Command: `python bench/full_scope.py --datasets synthetic --lens 1000,10000,100000,1000000 --pairs 1 --cpu-repeat 1 --repeat 1`
+(one CPU run; one timed GPU run after a warm-up). Data: `full_scope_NVIDIA_GeForce_RTX_5060_Laptop_GPU/bench_summary_synthetic.csv`.
+
+| Length | Cells | CPU (1 core) | `tiled` total | GCUPS (total) | Speedup |
+|---|---|---|---|---|---|
+| 1,000 | 9.85 × 10⁵ | 1.23 ms | 0.95 ms | 1.04 | 1.3× |
+| 10,000 | 1.00 × 10⁸ | 119.9 ms | 8.77 ms | 11.4 | 13.7× |
+| 100,000 | 1.00 × 10¹⁰ | 12.18 s | 183.3 ms | 54.6 | 66.4× |
+| 1,000,000 | 1.00 × 10¹² | 1,246 s (20.8 min) | 20.57 s | 48.6 | 60.6× |
+
+- **The 1,000,000-base target of the proposal is met:** about 10¹² cells in 20.6 s instead of 20.8 min, with
+  ≈ 16 MB of tile-boundary workspace (the full matrix would need 4 TB).
+- An earlier run with 5 timed GPU repeats at 1,000–100,000 bases gave medians within 2% of these values
+  (100,000: 185.9 ms vs 183.3 ms).
+- Throughput grows with length because the tile wavefront exposes at most min(rows, cols) tiles at once:
+  4 tiles at 1,000 bases (26 SMs on this GPU), hundreds at 100,000.
+- 48–55 GCUPS is well below batched v3 (385 GCUPS). Likely causes, **not profiled**: a `__syncthreads()` per cell
+  diagonal inside each tile (the v0/v1 pattern, 111–146 GCUPS batched), half-empty diagonals at each tile's
+  ramp-in/out, and one kernel launch per tile wave (about 7,800 launches at 1,000,000). Applying v3's warp-shuffle
+  mapping inside a tile is the obvious next step.
+- Public-DNA windows and batch 4 are supported by `bench/full_scope.py` but were not measured for this report.
+
 ## Scaling observations
 - Small batches underuse the GPU: at 256 pairs v3 has only 256 warps (≈ 10 per SM), so 256×2048 reaches
   228 GCUPS vs 385 GCUPS at 4096×2048.
@@ -108,7 +133,8 @@ Nsight Systems: `results/nsight/nsys_v4.nsys-rep` (timeline) and `nsys_v4_stats.
 
 ## Implementation characteristics
 - GPU timings measure scoring. `--traceback` recovers alignments on the CPU outside score timing.
-- `tiled` processes long pairs using rolling tile boundaries. v1/v2 are limited by shared memory to ≈ 8,400 letters on this GPU.
-- `bench/full_scope.py` evaluates synthetic pairs and unmodified public RefSeq windows at lengths 1,000–1,000,000.
+- `tiled` processes long pairs using rolling tile boundaries (measured up to 1,000,000 bases, see above). v1/v2 are limited by shared memory to ≈ 8,400 letters on this GPU.
+- `bench/full_scope.py` evaluates synthetic pairs and unmodified public RefSeq windows at lengths 1,000–1,000,000
+  (synthetic batch 1 measured; public windows not measured).
 - Linear gap penalty only.
 - All numbers from one laptop GPU; the laptop's power/thermal state can shift absolute timings by a few percent.

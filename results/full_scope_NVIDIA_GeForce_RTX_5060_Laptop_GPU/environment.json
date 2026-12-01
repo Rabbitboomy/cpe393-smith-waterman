@@ -1,0 +1,16 @@
+{
+  "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+  "os": "Windows-11-10.0.26300-SP0",
+  "cpu": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+  "python": "3.12.10",
+  "device": "CUDA driver API : 13.3\nCUDA runtime    : 13.3\n\nGPU 0           : NVIDIA GeForce RTX 5060 Laptop GPU\ncompute cap.    : 12.0  (build needs sm_120)\nSMs             : 26\nglobal memory   : 7.96 GiB\nshared mem/block: 48 KiB (opt-in max 99 KiB)\nconstant memory : 64 KiB\nwarp size       : 32\nasync engines   : 1 (copy/compute overlap for v4 needs >= 1)\n",
+  "cpu_binary_sha256": "36cbf33bc848a5a3ef1f720ba195ab59ec68f21c257e0e3f2f7c12b7bba2ea30",
+  "gpu_binary_sha256": "1bc0b3a92e0813d338eb29cb6bc4359bd5ea600c01278ffe4e488879880f06a5",
+  "repeat": 1,
+  "cpu_repeat": 1,
+  "versions": [
+    "tiled"
+  ],
+  "traceback": false,
+  "timing": "score only; GPU H2D + kernel + D2H; allocation excluded"
+}

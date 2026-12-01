@@ -1,0 +1,59 @@
+{
+  "format_version": 1,
+  "scoring": {
+    "match": 2,
+    "mismatch": -1,
+    "gap": -2
+  },
+  "public_sources": [],
+  "cases": [
+    {
+      "id": "synthetic_b1_l1000",
+      "dataset": "synthetic",
+      "n_pairs": 1,
+      "seq_len": 1000,
+      "max_seq_len": 1000,
+      "seed": 1011000,
+      "cells": 985000,
+      "input": "D:\\GPU\\Final_project\\sw-cuda-starter\\sw-cuda\\data\\generated\\full_scope\\synthetic_b1_l1000.txt",
+      "sha256": "9f3dd1a4bf76ef52de5f9a30016293ef17900ccd056f9f38027fe7b7889b51cc",
+      "windows": []
+    },
+    {
+      "id": "synthetic_b1_l10000",
+      "dataset": "synthetic",
+      "n_pairs": 1,
+      "seq_len": 10000,
+      "max_seq_len": 10040,
+      "seed": 1020000,
+      "cells": 100400000,
+      "input": "D:\\GPU\\Final_project\\sw-cuda-starter\\sw-cuda\\data\\generated\\full_scope\\synthetic_b1_l10000.txt",
+      "sha256": "5153ebdca07dd091081e94665f1cdfa947e7992b9b6d37fd9c14586f7a773be8",
+      "windows": []
+    },
+    {
+      "id": "synthetic_b1_l100000",
+      "dataset": "synthetic",
+      "n_pairs": 1,
+      "seq_len": 100000,
+      "max_seq_len": 100046,
+      "seed": 1110000,
+      "cells": 10004600000,
+      "input": "D:\\GPU\\Final_project\\sw-cuda-starter\\sw-cuda\\data\\generated\\full_scope\\synthetic_b1_l100000.txt",
+      "sha256": "16234d05ddbe593295b93fa7c0b973aecd52c5acf7b010c299889f3795151f55",
+      "windows": []
+    },
+    {
+      "id": "synthetic_b1_l1000000",
+      "dataset": "synthetic",
+      "n_pairs": 1,
+      "seq_len": 1000000,
+      "max_seq_len": 1000000,
+      "seed": 2010000,
+      "cells": 999927000000,
+      "input": "D:\\GPU\\Final_project\\sw-cuda-starter\\sw-cuda\\data\\generated\\full_scope\\synthetic_b1_l1000000.txt",
+      "sha256": "b63724bb08f8a87e63dd72bb85b80ce6140155b41eb8beb41933869bdd2b8337",
+      "windows": []
+    }
+  ]
+}

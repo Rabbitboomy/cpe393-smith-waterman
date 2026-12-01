@@ -47,8 +47,8 @@ profiler), a warp-per-pair mapping with warp shuffles (2.69$\times$ over the sha
 of length 2048, including host--device transfers. Nsight Compute shows the kernel is limited by latency and
 synchronization rather than DRAM bandwidth, which explains why removing barriers paid off more than moving data
 on-chip. A database-search use case finds all hidden homologs among 20{,}000 sequences in 56~ms.
-The implementation also includes tiled long-pair scoring, CPU alignment recovery and a reproducible public-DNA
-evaluation workflow.
+A second, tiled kernel aligns a single pair of two one-million-base sequences ($10^{12}$ cells) in 20.6~s instead of
+20.8~min (61$\times$), with the same score and about 16~MB of working memory.
 Code, data generators, raw results and profiler reports: \repo.
 \end{abstract}
 
@@ -340,6 +340,35 @@ core (431$\times$), with identical scores. All six homologs ranked 1--6, in orde
 scored 786 against 539 for the best unrelated sequence, which only a local alignment can detect: a global score over
 the whole host sequence would be dominated by its unrelated part.
 
+\textbf{Stage two: one long pair (tiled).} Batching cannot help when there is a single pair of a million bases, and
+v1/v2 run out of shared memory near 8{,}400 bases. The \texttt{tiled} version splits the matrix into
+$256\times256$ tiles, assigns one block per tile and launches one kernel per anti-diagonal of tiles, so tile
+dependencies are ordered by the launches. Inside a tile, threads sweep cell diagonals as in v1. Each tile writes its
+bottom row and right column to a frontier that the next tile wave reads; two rolling frontiers need
+$4\cdot257\cdot\lceil\min(n,m)/256\rceil$ integers, about 16~MB at $10^6$ bases instead of a 4~TB matrix.
+Table~\ref{tab:tiled} shows one synthetic pair per length (one CPU run, one timed GPU run after warm-up; an earlier
+run with five repeats agreed within 2\%). All scores equal the CPU's. Throughput rises with length because a wave
+holds at most $\min(\text{rows},\text{cols})$ tiles, only 4 at 1{,}000 bases on a 26-SM GPU. At 48--55~GCUPS it
+stays far below batched v3; we did not profile it, but it keeps v1's per-diagonal barrier inside each tile, wastes
+lanes at each tile's ramp-in and ramp-out, and needs about 7{,}800 launches at $10^6$, so v3's warp-shuffle mapping
+inside a tile is the natural next step.
+
+\begin{table}[t]
+\centering
+\caption{One long pair, \texttt{tiled}, total time including transfers.}
+\label{tab:tiled}
+\begin{tabular}{rrrrr}
+\toprule
+Length & CPU & \texttt{tiled} & GCUPS & Speedup \\
+\midrule
+$10^3$ & 1.23 ms & 0.95 ms & 1.0 & 1.3$\times$ \\
+$10^4$ & 119.9 ms & 8.77 ms & 11.4 & 13.7$\times$ \\
+$10^5$ & 12.18 s & 183.3 ms & 54.6 & 66.4$\times$ \\
+$10^6$ & 1246 s & 20.57 s & 48.6 & 60.6$\times$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
 \section{Conclusion}
 We accelerated Smith--Waterman scoring on a laptop GPU by up to 470$\times$ over one CPU core while reproducing the
 CPU scores exactly. The decisive step was not moving data on-chip but removing synchronization: the profiler showed a
@@ -348,17 +377,13 @@ over the shared-memory version. Two textbook optimizations did not pay off for r
 constant memory requires uniform access within a warp, and streams can only hide transfers that matter. Nsight also
 corrected one of our own explanations, a reminder to measure rather than assume.
 
-\textbf{Long-sequence alignment and evaluation.} The tiled path assigns one block to each $256\times256$
-tile and launches tile anti-diagonals in dependency order. Each tile uses three shared-memory cell diagonals and
-passes bottom/right boundaries to the next frontier, including the corner entries. Two rolling frontiers use
-$4\cdot257\cdot\lceil\min(n,m)/256\rceil$ integers, about 16~MB at a million bases; they do not store the full matrix.
-Optional CPU traceback recovers alignments in linear working memory, outside scoring measurements. The evaluation runner
-prepares lengths $10^3,10^4,10^5,10^6$ at batches 1 and 4 for synthetic inputs and unmodified windows from versioned
-NCBI RefSeq records NC\_000913.3 and NC\_007779.1, recording hashes and window coordinates. An alternative stream
-schedule issues each upload with its kernel and keeps downloads last; a trace checker measures actual copy/compute
-overlap. The performance tables in this report cover batched synthetic DNA of length 128--2048 using versions
-v0--v4. v1/v2 are limited to about 8{,}400 letters by shared memory on the measured GPU. The implementation uses
-linear gap penalties. The reported performance results come from one GPU; running
+For a single long pair, the tiled kernel met the proposal's million-base target (61$\times$) using tile
+boundaries instead of the full matrix, the same idea FlashAttention uses to avoid materializing a quadratic matrix.
+
+\textbf{Limitations and future work.} Optional CPU traceback recovers alignments in linear working memory, outside
+the timed scoring. The repository also prepares unmodified windows of NCBI RefSeq genomes NC\_000913.3 and
+NC\_007779.1 and an alternative stream schedule with a copy/compute overlap checker; these were not measured for this
+report. The implementation uses linear gap penalties. The reported performance results come from one GPU; running
 the same sweep on other architectures, comparing with an optimized multi-core CPU baseline, and using affine gaps or
 the DPX instructions of newer GPUs are natural next steps.
 

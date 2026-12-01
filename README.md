@@ -10,6 +10,8 @@ CPE 393 GPU Programming final project — team **WaWaWeeWa**
 
 Batched results: [`results/RESULTS.md`](results/RESULTS.md) — up to **470× faster** than one CPU core (4096 pairs × 2048 bases), with identical CPU and GPU scores across the measured v0–v4 configurations.
 
+Long single pair: `tiled` aligns two **1,000,000-base** sequences (≈ 10¹² cells) in **20.6 s** vs 20.8 min on one CPU core (**61×**), same score as the CPU.
+
 The implementation supports batched short-pair scoring, tiled long-pair scoring, CPU alignment recovery,
 and reproducible evaluation with synthetic and public DNA sequences.
 
@@ -160,6 +162,22 @@ boundary workspace at that size, plus input/output storage.
 `--lens` and `--pairs` select the input grid. `--cpu-only` selects CPU evaluation; `--traceback` includes alignment recovery.
 Public sources are [NC_000913.3 (MG1655)](https://www.ncbi.nlm.nih.gov/nuccore/NC_000913.3) and
 [NC_007779.1 (W3110)](https://www.ncbi.nlm.nih.gov/nuccore/NC_007779.1); downloads stay in ignored `data/generated/`.
+
+Measured on the benchmark laptop (one synthetic pair per length, total time incl. transfers, scores identical to the CPU;
+details in [`results/RESULTS.md`](results/RESULTS.md)):
+
+| Length | Cells | CPU (1 core) | `tiled` total | GCUPS (total) | Speedup |
+|---|---|---|---|---|---|
+| 1,000 | 9.85 × 10⁵ | 1.23 ms | 0.95 ms | 1.04 | 1.3× |
+| 10,000 | 1.00 × 10⁸ | 119.9 ms | 8.77 ms | 11.4 | 13.7× |
+| 100,000 | 1.00 × 10¹⁰ | 12.18 s | 183.3 ms | 54.6 | 66.4× |
+| 1,000,000 | 1.00 × 10¹² | 1,246 s (20.8 min) | 20.57 s | 48.6 | 60.6× |
+
+Command used for these numbers (one CPU run, one timed GPU run after a warm-up; the 1,000,000 CPU run takes ~20 min):
+```bash
+python bench/full_scope.py --datasets synthetic --lens 1000,10000,100000,1000000 --pairs 1 --cpu-repeat 1 --repeat 1
+```
+Note: each run rewrites the summary CSVs with only the lengths given in that run, so pass all lengths together.
 
 ## Stream scheduling and profiling
 

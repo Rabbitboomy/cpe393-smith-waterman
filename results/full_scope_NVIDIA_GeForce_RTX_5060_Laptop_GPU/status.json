@@ -1,0 +1,12 @@
+{
+  "mode": "cpu_gpu",
+  "gpu_executed": true,
+  "complete": true,
+  "completed": [
+    "synthetic_b1_l1000",
+    "synthetic_b1_l10000",
+    "synthetic_b1_l100000",
+    "synthetic_b1_l1000000"
+  ],
+  "pending": []
+}

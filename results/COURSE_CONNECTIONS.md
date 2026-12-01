@@ -16,7 +16,7 @@ Numbers are from `RESULTS.md` (RTX 5060 Laptop, medians of 5 runs) and the Nsigh
 | W8 Streams & concurrency | Streams, pinned memory, events for timing, depth-first vs breadth-first issue (head-of-line blocking), segment-size trade-off, `asyncEngineCount` | v4 pipeline; all timing with `cudaEvent`; first v4 used depth-first + tiny chunks and was up to 8× slower; fixed with breadth-first + ≥1024-pair chunks | Nsight Systems: up to 3 kernels concurrent (20.4 ms of kernels in 10.8 ms) |
 | W9 Performance | Identify the bottleneck first; shuffles (1–2 cycles) replace shared memory/`__syncthreads`; thread coarsening; bank conflicts; coalescing | v3: shuffle instead of barrier per diagonal; 4 rows per lane = coarsening; consecutive threads use consecutive words (no bank conflicts, coalesced loads) | v3 2.69× over v1; executes half the instructions (0.70 G vs 1.41 G) |
 | W10 Profiling | Correctness before performance; nsys for timeline/concurrency, ncu for why; Warp State stall reasons; `-lineinfo` | `verify.py` before every optimization; ncu on v0–v3, nsys on v4; built with `-lineinfo` | Short-scoreboard stalls explain v2; nsys corrected our v4 hypothesis |
-| FlashAttention | Never materialize the quadratic N×N matrix in HBM; stream tiles through on-chip memory with a small running state | Same idea for the n×m DP matrix: keep 3 diagonals (v0–v2) or a register strip + one row (v3) instead of n×m; planned stage-two tiling passes a boundary row/column between tiles like FlashAttention passes running max/sum | Memory per pair O(n), not O(n·m): 4096 × 2048² ints would be 68 GB |
+| FlashAttention | Never materialize the quadratic N×N matrix in HBM; stream tiles through on-chip memory with a small running state | Same idea for the n×m DP matrix: keep 3 diagonals (v0–v2) or a register strip + one row (v3) instead of n×m; stage-two `tiled` passes a boundary row/column between 256×256 tiles like FlashAttention passes running max/sum | Memory per pair O(n), not O(n·m): 4096 × 2048² ints would be 68 GB; one 10⁶ × 10⁶ pair in 20.6 s with ≈ 16 MB of boundaries instead of a 4 TB matrix |
 
 ## 2. Problems we hit, what the course says, how we solved them
 
@@ -28,6 +28,8 @@ parallelization in v0–v2 and the wavefront inside a warp in v3.
 **P2. The full matrix does not fit in memory.**
 4096 pairs × 2048 × 2048 × 4 B ≈ 68 GB, and one 1M × 1M pair is impossible. Cell (i, j) only needs diagonals k−1 and
 k−2, so three rotating buffers suffice (W5 locality; FlashAttention's "do not materialize the N×N matrix").
+For one very long pair, `tiled` splits the matrix into 256×256 tiles and keeps only the tile edges (≈ 16 MB at
+1,000,000 bases); it aligned a 10⁶ × 10⁶ pair in 20.6 s, 61× faster than the CPU, with the same score.
 
 **P3. v0 waits on the cache hierarchy.**
 Nsight: L1 throughput 79%, L2 64%, DRAM only 0.5%, 15 cycles between instructions per warp. W5: move the working set

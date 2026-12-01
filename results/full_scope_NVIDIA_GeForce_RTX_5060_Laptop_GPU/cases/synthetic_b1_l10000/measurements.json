@@ -1,0 +1,31 @@
+{
+  "signature": "4e961a7f7690f6e79e1aa535ca334225f08fd80c958c3a96a0ebc21722c20e93",
+  "case": {
+    "id": "synthetic_b1_l10000",
+    "dataset": "synthetic",
+    "n_pairs": 1,
+    "seq_len": 10000,
+    "max_seq_len": 10040,
+    "seed": 1020000,
+    "cells": 100400000,
+    "input": "D:\\GPU\\Final_project\\sw-cuda-starter\\sw-cuda\\data\\generated\\full_scope\\synthetic_b1_l10000.txt",
+    "sha256": "5153ebdca07dd091081e94665f1cdfa947e7992b9b6d37fd9c14586f7a773be8",
+    "windows": []
+  },
+  "measurements": {
+    "cpu": [
+      {
+        "repeat_idx": 0,
+        "kernel_ms": 119.897,
+        "total_ms": 119.897
+      }
+    ],
+    "tiled": [
+      {
+        "repeat_idx": 0,
+        "kernel_ms": 8.6792,
+        "total_ms": 8.7747
+      }
+    ]
+  }
+}
