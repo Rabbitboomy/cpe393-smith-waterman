@@ -1,0 +1,361 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage{listings}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\lstset{basicstyle=\ttfamily\scriptsize, columns=fullflexible, keepspaces=true,
+        frame=single, framerule=0.3pt, xleftmargin=2pt, xrightmargin=2pt,
+        keywordstyle=\bfseries, language=C++, belowcaptionskip=4pt, morekeywords={__shfl_up_sync,__syncwarp}}
+
+\emergencystretch=1.5em
+\newcommand{\repo}{\url{https://github.com/Rabbitboomy/cpe393-smith-waterman}}
+
+\begin{document}
+
+\title{GPU Acceleration of Smith--Waterman\\ Sequence Alignment}
+
+\author{
+\IEEEauthorblockN{Hein Min Thu}
+\IEEEauthorblockA{66070503460\\
+Dept.\ of Computer Engineering\\ KMUTT, Bangkok, Thailand}
+\and
+\IEEEauthorblockN{Titiwut Phokaeo}
+\IEEEauthorblockA{66070503428\\
+Dept.\ of Computer Engineering\\ KMUTT, Bangkok, Thailand}
+\and
+\IEEEauthorblockN{Puwanut Theeranuluk}
+\IEEEauthorblockA{66070503477\\
+Dept.\ of Computer Engineering\\ KMUTT, Bangkok, Thailand}
+}
+
+\maketitle
+
+\begin{abstract}
+The Smith--Waterman algorithm finds the optimal local alignment of two sequences but needs one dynamic-programming
+cell update for every pair of letters, and each cell depends on three neighbours. We present a CUDA implementation
+that scores large batches of DNA sequence pairs and returns exactly the same integer scores as a single-core CPU
+reference. Starting from a naive anti-diagonal kernel, we evaluate four targeted optimizations on an RTX~5060 Laptop
+GPU: shared memory (1.31$\times$), a constant-memory score table (0.51$\times$, a slowdown we explain with the
+profiler), a warp-per-pair mapping with warp shuffles (2.69$\times$ over the shared-memory version), and CUDA streams
+($\approx$1.01$\times$). The best version reaches 388 GCUPS and is 470$\times$ faster than one CPU core on 4096 pairs
+of length 2048, including host--device transfers. Nsight Compute shows the kernel is limited by latency and
+synchronization rather than DRAM bandwidth, which explains why removing barriers paid off more than moving data
+on-chip. A database-search use case finds all hidden homologs among 20{,}000 sequences in 56~ms.
+Code, data generators, raw results and profiler reports: \repo.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Smith--Waterman, sequence alignment, CUDA, GPU, warp shuffle, dynamic programming
+\end{IEEEkeywords}
+
+\section{Introduction}
+Comparing DNA and protein sequences is a basic operation in bioinformatics. The Smith--Waterman algorithm~\cite{smith1981}
+finds the most similar region of two sequences and is guaranteed to return the optimal local alignment score. This
+sensitivity is why it is the reference method for sequence database search~\cite{cudasw1,cudasw4}. The cost is
+quadratic: two sequences of $10^5$ letters need $10^{10}$ cell updates. The algorithm is also awkward to
+parallelize, because every cell of the dynamic-programming matrix depends on its left, upper and upper-left
+neighbours.
+
+We build a GPU version that scores many sequence pairs at once and checks every result against a CPU reference. Our
+contributions are: (i) a correct baseline kernel that parallelizes along anti-diagonals; (ii) four optimizations,
+each changing one aspect of the kernel, with before/after measurements; (iii) profiler evidence explaining why two
+textbook optimizations did not help; and (iv) a database-search use case. All timings in this report are medians of
+five runs and, unless stated otherwise, \emph{include host-to-device and device-to-host transfers}.
+
+\section{Related Work}
+GPU implementations of Smith--Waterman have been studied for more than fifteen years, mainly for protein database
+search. CUDASW++~\cite{cudasw1} distinguished two ways to use the GPU: \emph{inter-task} parallelism, where each
+thread aligns the query against a different database sequence, and \emph{intra-task} parallelism, where many threads
+cooperate on one pair along anti-diagonals, which is needed for long sequences. Its latest version,
+CUDASW++4.0~\cite{cudasw4}, reaches close-to-peak throughput on modern GPUs, among other things by using the dynamic
+programming (DPX) instructions of recent NVIDIA architectures. Our kernels sit between the two classic designs: every
+pair is processed by a cooperating group (a block in v0--v2, a warp in v3), and many pairs run concurrently to fill
+the GPU. More broadly, our memory design follows the principle behind FlashAttention~\cite{flashattention}: restructure
+a computation over a quadratic matrix so that the matrix is never materialized in slow memory. Our goal is not to
+compete with these tools but to measure, one technique at a time, how standard CUDA optimizations
+(PMPP~\cite{pmpp4}) affect this dependency-bound kernel.
+
+\section{Problem and CPU Baseline}
+For sequences $a$ (length $n$) and $b$ (length $m$), Smith--Waterman fills a matrix $H$ with
+\begin{equation}
+H_{i,j} = \max\{0,\; H_{i-1,j-1} + s(a_i,b_j),\; H_{i-1,j} + g,\; H_{i,j-1} + g\},
+\label{eq:sw}
+\end{equation}
+with $H_{0,j} = H_{i,0} = 0$; the score is $\max_{i,j} H_{i,j}$. We use DNA with a match score of $+2$, mismatch
+$-1$ and a linear gap penalty $g=-2$. Because all values are integers, GPU and CPU results must be identical, so
+correctness is checked by an exact comparison with no tolerance.
+
+The CPU baseline is a single-threaded C++ implementation that fills the matrix row by row and keeps only the previous
+row, so memory is $O(m)$ and time is $O(nm)$. It is compiled with MSVC \texttt{/O2} and runs on one core; it is the
+reference for both correctness and speedup. We compute the score only; recovering the alignment itself (traceback)
+is sequential and is outside the scope of this work.
+
+\section{CUDA Design}
+\subsection{Parallelism: anti-diagonal wavefront}
+Cell $(i,j)$ in Eq.~\eqref{eq:sw} reads only cells on anti-diagonals $k-1$ and $k-2$, where $k=i+j$. All cells on
+one anti-diagonal are therefore independent and can be computed in parallel (Fig.~\ref{fig:wave}); the
+anti-diagonals themselves must be processed in order.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[scale=0.42]
+  \foreach \i in {1,...,6} \foreach \j in {1,...,7} {
+    \pgfmathtruncatemacro{\k}{\i+\j}
+    \ifnum\k=7 \fill[orange!45] (\j-1,-\i+1) rectangle (\j,-\i);
+    \else\ifnum\k=6 \fill[blue!18] (\j-1,-\i+1) rectangle (\j,-\i);
+    \else\ifnum\k=5 \fill[blue!8] (\j-1,-\i+1) rectangle (\j,-\i); \fi\fi\fi
+    \draw[gray!60] (\j-1,-\i+1) rectangle (\j,-\i);
+    \node[font=\tiny, gray] at (\j-0.5,-\i+0.5) {\k};
+  }
+  \draw[very thick] (3,-2) rectangle (4,-3);
+  \draw[->,thick] (2.5,-1.5) -- (3.15,-2.15);
+  \draw[->,thick] (3.5,-1.5) -- (3.5,-2.1);
+  \draw[->,thick] (2.5,-2.5) -- (3.1,-2.5);
+  \node[font=\scriptsize, anchor=west] at (7.3,-1.0) {\textcolor{orange!90!black}{$k$: computed in parallel}};
+  \node[font=\scriptsize, anchor=west] at (7.3,-2.2) {\textcolor{blue!70!black}{$k-1$, $k-2$: kept on chip}};
+  \node[font=\scriptsize, anchor=west] at (7.3,-3.4) {older diagonals: discarded};
+  \node[font=\scriptsize] at (3.5,0.6) {$j$ (sequence $b$) $\rightarrow$};
+  \node[font=\scriptsize, rotate=90] at (-0.7,-3) {$\leftarrow$ $i$ (sequence $a$)};
+\end{tikzpicture}
+\caption{Cells are labelled with their anti-diagonal $k=i+j$. Cell $(i,j)$ (bold) depends on three neighbours (arrows), all
+on diagonals $k-1$ and $k-2$, so one diagonal can be computed in parallel and only three diagonals need to be
+stored.}
+\label{fig:wave}
+\end{figure}
+
+\subsection{Data layout and memory}
+A batch of pairs is packed on the host into two byte arrays (bases encoded as 0--4) plus per-pair offset and length
+arrays, copied to the GPU once. Storing $H$ is impossible at our sizes: 4096 pairs of length 2048 would need
+68~GB. Since a diagonal needs only the previous two, each pair keeps three rotating diagonal buffers of length
+$n+1$, i.e.\ $O(n)$ memory per pair instead of $O(nm)$. This is the same principle FlashAttention uses to avoid
+materializing the $N\times N$ attention matrix~\cite{flashattention}. Row~0 and column~0 are not stored; the kernel
+tests $i>1$ and $j>1$ instead, so the buffers never need initialization.
+
+\subsection{Baseline kernel (v0)}
+v0 assigns one thread block of 128 threads to each pair. The block sweeps $k = 2,\dots,n+m$; on each diagonal,
+thread $t$ computes rows $i_{\mathrm{lo}}+t,\ i_{\mathrm{lo}}+t+128,\dots$, and a \texttt{\_\_syncthreads()} separates
+consecutive diagonals so no thread reads a diagonal that is still being written. Consecutive threads touch
+consecutive rows, so the buffer accesses are coalesced. Each thread keeps its running maximum and the block combines
+them with \texttt{atomicMax}. In v0 the three buffers live in global memory; this is the ``before'' version for
+every comparison.
+
+\subsection{Why not one thread per pair?}
+The simplest mapping, one thread per pair running the CPU loop, needs no synchronization at all, but each thread
+then walks its own $n\times m$ matrix with a private row buffer of $m$ integers in local memory, and the 32 threads
+of a warp read 32 unrelated sequences, so loads are not coalesced. It also needs tens of thousands of pairs to fill
+the GPU. We therefore chose cooperative mappings: threads of one block (v0--v2) or one warp (v3) share a pair, their
+accesses to the diagonal buffers and to sequence $b$ are contiguous, and a batch of a few thousand pairs is enough.
+
+\section{Optimizations}
+Each version changes one aspect of its predecessor so that consecutive versions form before/after pairs.
+
+\textbf{v1 --- shared memory.} The three diagonal buffers move to dynamically sized shared memory
+($3(n+1)\cdot 4$ bytes per block, about 24~KB at $n=2048$; above 48~KB the kernel opts in to the larger limit with
+\texttt{cudaFuncSetAttribute}). Every cell performs three reads and one write to these buffers, so moving them
+on-chip removes most cache traffic. Consecutive threads access consecutive 32-bit words, so there are no bank
+conflicts. The cost is occupancy: shared memory limits the GPU to 7 blocks per SM.
+
+\textbf{v2 --- constant-memory score table.} Following the convolution-mask pattern, the $5\times5$ substitution
+table is placed in \texttt{\_\_constant\_\_} memory and looked up as \texttt{c\_score[a*5+b]} instead of comparing
+$a_i = b_j$. A table supports any substitution matrix (e.g.\ BLOSUM for proteins). We expected little change; Section~VI
+shows it is 2$\times$ slower and explains why.
+
+\textbf{v3 --- warp per pair with warp shuffles.} v1 still pays one block-wide barrier per diagonal
+($\approx n+m$ per pair) and leaves threads idle on short diagonals. v3 changes the mapping: one warp processes one
+pair, in horizontal strips of 128 rows. Lane $t$ owns four consecutive rows and runs one step behind lane $t-1$, so
+at step $s$ it computes column $j=s-t+1$, a wavefront inside the warp. The value a lane needs from the row above,
+$H_{i-1,j}$, was produced by lane $t-1$ in the previous step and arrives by \texttt{\_\_shfl\_up\_sync}; kept for
+one more step it becomes the diagonal term $H_{i-1,j-1}$. The four rows of a lane pass values down in registers
+(thread coarsening), so one shuffle, one load of $b_j$ and one \texttt{\_\_syncwarp} serve four cells. Lane~0 reads
+the row above the strip from a per-pair row buffer in global memory that lane~31 wrote during the previous strip
+(prefetched one step ahead). The warp maximum uses \texttt{\_\_shfl\_down\_sync}. v3 scores by comparison, because
+v2 showed the table is slower. Listing~\ref{lst:v3} shows the inner step.
+
+\begin{lstlisting}[caption={Inner step of v3 for one lane (simplified).}, label={lst:v3}, float=t]
+// from lane t-1 (previous step): H(i0-1, j)
+int from_above = __shfl_up_sync(FULL, last, 1);
+if (lane == 0) from_above = row_above_strip(j);
+if (active) {
+  int diag = up_prev, up = from_above, h;
+  for (int r = 0; r < 4; ++r) {   // 4 rows per lane
+    int left = h_left[r];
+    h = max(0, diag + (ca[r] == b[j-1] ? 2 : -1));
+    h = max(h, max(up, left) - 2);
+    h_left[r] = h;  diag = left;  up = h;
+  }
+  last = h;   // sent down in the next step
+}
+up_prev = from_above;
+__syncwarp();
+\end{lstlisting}
+
+A first v3 (one row per lane, the constant table and the row buffer in shared memory) was 2--4$\times$
+\emph{slower} than v1. Each of the three choices had a known cost: the table penalty measured in v2, too little work
+per shuffle, and shared memory capping the number of resident warps for long sequences. Fixing all three produced
+the version above.
+
+\textbf{v4 --- streams.} v4 runs the v3 kernel but splits batches of at least 2048 pairs into up to four chunks of
+$\geq$1024 pairs, issued on three streams from pinned host memory. Work is issued \emph{breadth-first} (all uploads,
+then all kernels, then all downloads): our GPU has a single copy engine, and a first depth-first version
+serialized the chunks because each chunk's download blocked the next chunk's upload. Chunks also had to be large,
+since one warp's runtime does not shrink with the batch and small chunks under-filled the GPU (the first version,
+with 8 chunks of 32--512 pairs, was 1.2--8$\times$ slower than v3).
+
+\section{Experimental Setup}
+\textbf{Platform.} NVIDIA GeForce RTX 5060 Laptop GPU (Blackwell, compute capability 12.0, 26 SMs, 8~GB, one copy
+engine), driver 610.74, CUDA 13.3, Windows 11, MSVC 19.44 host compiler; host CPU: Intel x86-64 (Raptor Lake class,
+28 hardware threads, baseline uses one). GPU code is built with \texttt{nvcc -O3 -lineinfo} for sm\_75/86/89/120.
+All reported numbers come from this machine.
+
+\textbf{Inputs.} Random DNA pairs generated with fixed seeds; the second sequence of each pair is a copy of the first
+with 15\% random substitutions, insertions and deletions, so pairs actually align. The grid covers sequence lengths
+$\{128, 256, 512, 1024, 2048\}$ and batch sizes $\{256, 1024, 4096\}$ pairs.
+
+\textbf{Correctness.} For every configuration, every GPU version's scores are compared with the CPU scores
+byte-for-byte. All 90 GPU runs (5 versions $\times$ 15 configurations) matched exactly.
+
+\textbf{Timing.} GPU times are measured with CUDA events after one untimed warm-up run; device allocation is
+excluded. \emph{Total} time covers host-to-device copy, kernel and device-to-host copy; \emph{kernel} time covers
+the kernel only. Each configuration is run five times and the median is reported. Throughput is given in GCUPS
+(billions of cell updates per second), cells $=\sum nm$. Profiles were collected with Nsight Compute (v0--v3, 1024
+pairs of length 1024) and Nsight Systems (v4)~\cite{nsight}.
+
+\section{Results and Analysis}
+\begin{table}[t]
+\centering
+\caption{Total time (ms, incl.\ transfers) for 4096 pairs, median of 5 runs.}
+\label{tab:runtime}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{rrrrrrrr}
+\toprule
+Length & CPU & v0 & v1 & v2 & v3 & v4 & Speedup \\
+\midrule
+128  & 81.5    & 1.23   & 1.05   & 1.27   & \textbf{0.37} & 0.59  & 221$\times$ \\
+256  & 327.6   & 2.90   & 2.51   & 3.93   & 1.18  & \textbf{0.97} & 336$\times$ \\
+512  & 1304    & 8.54   & 6.98   & 14.33  & 3.30  & \textbf{3.18} & 411$\times$ \\
+1024 & 5242    & 32.96  & 25.55  & 54.70  & 12.00 & \textbf{11.63} & 451$\times$ \\
+2048 & 20799   & 154.48 & 117.62 & 229.79 & 44.69 & \textbf{44.26} & 470$\times$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig_speedup_vs_len.pdf}
+\caption{Speedup over one CPU core versus sequence length, 4096 pairs, total time including transfers.}
+\label{fig:speedup}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\columnwidth]{figures/fig_versions_gcups.pdf}
+\caption{Before/after comparison: throughput of each version at 4096 pairs $\times$ 2048, including transfers.}
+\label{fig:versions}
+\end{figure}
+
+Table~\ref{tab:runtime} and Fig.~\ref{fig:speedup} show that all GPU versions are 64--470$\times$ faster than one CPU
+core and that speedup grows with sequence length. The best version reaches 388 GCUPS against 0.83 GCUPS for the CPU.
+This exceeds the 10--50$\times$ our proposal expected; the baseline is a single scalar core, and a multi-core,
+SIMD-optimized CPU would narrow the gap. Fig.~\ref{fig:versions} isolates each optimization.
+
+\begin{table}[t]
+\centering
+\caption{Nsight Compute metrics, 1024 pairs $\times$ 1024 (base clocks).}
+\label{tab:ncu}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrr}
+\toprule
+Metric & v0 & v1 & v2 & v3 \\
+\midrule
+Duration (ms)                      & 14.40 & 12.08 & 27.69 & 5.74 \\
+Executed instructions (G)          & 1.52  & 1.41  & 1.44  & 0.70 \\
+Instructions per cycle             & 2.89  & 3.13  & 1.48  & 3.32 \\
+Cycles per issued instr.\ (warp)   & 15.0  & 8.5   & 18.4  & 8.0 \\
+Eligible warps / scheduler         & 3.21  & 2.42  & 0.46  & 3.98 \\
+L2 throughput (\% peak)            & 64    & 0.7   & 0.3   & 6.9 \\
+DRAM throughput (\% peak)          & 0.5   & 0.4   & 0.4   & 0.5 \\
+Theor./achieved occupancy (\%)     & 100/90 & 58/55 & 58/57 & 100/55 \\
+Branch efficiency (\%)             & 96    & 96    & 96    & 79 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{The kernel is not DRAM-bound.} In every version DRAM throughput stays below 1\% of peak
+(Table~\ref{tab:ncu}): Smith--Waterman performs $O(nm)$ work on $O(n+m)$ data, and our buffers fit in on-chip memory
+or L2. Following the roofline reasoning~\cite{roofline}, this tells us that memory-bandwidth techniques can help only
+modestly, and that latency and synchronization are the targets.
+
+\textbf{Shared memory (v0$\to$v1): 1.31$\times$} (kernel 152.5$\to$116.1~ms at 4096$\times$2048). v0 is bound by the
+cache hierarchy (L1 79\%, L2 64\% of peak); v1 moves this traffic into shared memory (L2 64\%$\to$0.7\%) and the
+average wait between two instructions of a warp falls from 15.0 to 8.5 cycles, even though occupancy drops from
+100\% to 58\%. The gain grows with batch size, from 1.15$\times$ at 256$\times$512 to 1.32$\times$ at 4096$\times$1024,
+consistent with v0's scratch (about 100~MB at 4096$\times$2048) no longer fitting in L2.
+
+\textbf{Constant memory (v1$\to$v2): 0.51$\times$.} Constant memory broadcasts a value only when all threads of a
+warp read the same address; different addresses are serialized. A convolution mask satisfies this, our lookups do
+not: each thread reads the entry for its own $(a_i, b_j)$. The profile confirms it: the instruction count is
+unchanged (1.41 vs 1.44~G) but instructions per cycle halve, eligible warps drop from 2.42 to 0.46, and 68\% of the
+18.4 stall cycles per instruction are short-scoreboard waits on MIO operations, the path taken by such indexed
+constant loads. The slowdown is waiting, not extra work.
+
+\textbf{Warp shuffle (v1$\to$v3): 2.69$\times$} (116.1$\to$43.1~ms). v3 executes half the instructions of v1
+(0.70 vs 1.41~G) because the per-diagonal barrier and its loop bookkeeping disappear and one shuffle serves four
+cells; it also issues at a higher rate (3.32 IPC, 3.98 eligible warps per scheduler). Its remaining inefficiency is
+divergence at the ramp-in and ramp-out of each strip (79\% branch efficiency). The gain over v1 grows with work:
+1.78$\times$ at 256$\times$512, 2.05$\times$ at 1024$\times$1024, 2.69$\times$ at 4096$\times$2048.
+
+\textbf{Streams (v3$\to$v4): 1.01--1.04$\times$} for lengths $\geq$512 and slower on the smallest inputs (0.59 vs
+0.37~ms at 4096$\times$128, where stream and event overhead dominate). Transfers cost only 1.5~ms of v3's 44.7~ms
+(3.4\%), so by Amdahl's law~\cite{amdahl} hiding them cannot save more. Nsight Systems shows that v4's chunk kernels
+do run concurrently (up to three at once; 20.4~ms of kernel time in a 10.8~ms span at 4096$\times$1024), but the
+uploads (0.40~ms) finished before the first kernel started, so no copy/compute overlap was visible. The small gain is
+therefore better explained by pinned host memory and concurrent chunk kernels filling each other's tail than by
+hidden transfers.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig_speedup_vs_batch.pdf}
+\caption{Speedup over one CPU core versus batch size at length 2048, total time including transfers.}
+\label{fig:batch}
+\end{figure}
+
+\textbf{Batch size.} With one warp per pair, a batch of 256 pairs provides only about ten warps per SM, too few to hide
+latency; v3's throughput rises from 228 to 385 GCUPS as the batch grows to 4096 pairs (Fig.~\ref{fig:batch}).
+
+\textbf{Use case: database search.} The main application of Smith--Waterman is ranking a database by similarity to a
+query~\cite{cudasw1,cudasw4}. We built a database of 20{,}000 random DNA sequences (500--1500 bases) and hid six
+homologs of a 1000-base query: five copies with 5--40\% mutations and one 250-base fragment of the query embedded in
+unrelated DNA. Scoring the whole database (20.0~G cells) took 55.9~ms on the GPU with v3 versus 24.1~s on one CPU
+core (431$\times$), with identical scores. All six homologs ranked 1--6, in order of mutation rate. The fragment
+scored 786 against 539 for the best unrelated sequence, which only a local alignment can detect: a global score over
+the whole host sequence would be dominated by its unrelated part.
+
+\section{Conclusion}
+We accelerated Smith--Waterman scoring on a laptop GPU by up to 470$\times$ over one CPU core while reproducing the
+CPU scores exactly. The decisive step was not moving data on-chip but removing synchronization: the profiler showed a
+latency- and barrier-bound kernel, and a warp-per-pair mapping with shuffles and four rows per lane gave 2.7$\times$
+over the shared-memory version. Two textbook optimizations did not pay off for reasons the profiler made visible:
+constant memory requires uniform access within a warp, and streams can only hide transfers that matter. Nsight also
+corrected one of our own explanations, a reminder to measure rather than assume.
+
+\textbf{Limitations and future work.} We compute scores only; traceback is not implemented. The planned tiled kernel
+for one very long pair (passing boundary rows and columns between tiles) was scoped out, so the proposal's
+1{,}000{,}000-letter case is untested; v1/v2 are limited to about 8{,}400 letters by shared memory, and v3/v4 only by
+memory for the row buffer. Inputs are random DNA with linear gap penalties. All results come from one GPU; running
+the same sweep on other architectures, comparing with an optimized multi-core CPU baseline, and using affine gaps or
+the DPX instructions of newer GPUs are natural next steps.
+
+\textbf{Team contributions.} Titiwut Phokaeo: repository and shared interfaces, CPU reference, CUDA kernels
+v0--v4, benchmark and profiling. Hein Min Thu: report sections on the baseline and CUDA design, slides. Puwanut
+Theeranuluk: report introduction, setup, results and conclusion, report assembly, slides.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}
