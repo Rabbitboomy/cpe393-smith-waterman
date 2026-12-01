@@ -66,7 +66,7 @@ _Confirm with Nsight Systems timeline (`nsys_v4`): copies overlapping kernels._
 | File | Use |
 |---|---|
 | `fig_speedup_vs_len` | required speedup plot across input sizes (4096 pairs) |
-| `fig_versions_gcups` | required before/after comparison: kernel GCUPS of v0–v4 at 4096 × 2048 |
+| `fig_versions_gcups` | required before/after comparison: GCUPS incl. transfers of v0–v4 at 4096 × 2048 |
 | `fig_runtime_vs_len` | runtime vs length, log-log |
 | `fig_speedup_vs_batch` | effect of batch size at length 2048 |
 

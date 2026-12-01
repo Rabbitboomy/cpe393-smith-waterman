@@ -7,7 +7,7 @@ Writes PNG (slides) and PDF (LaTeX) into results/plots/:
   fig_runtime_vs_len   runtime (incl. transfers) vs sequence length, largest batch, log-log
   fig_speedup_vs_len   speedup over 1 CPU core vs sequence length, largest batch
   fig_speedup_vs_batch speedup over 1 CPU core vs batch size, longest sequence
-  fig_versions_gcups   before/after bar chart: kernel GCUPS of v0..v4, largest configuration
+  fig_versions_gcups   before/after bar chart: GCUPS incl. transfers of v0..v4, largest configuration
 """
 import csv
 import os
@@ -119,10 +119,12 @@ def main():
         ax.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.24), ncol=2)
         save(fig, out_dir, "fig_speedup_vs_batch")
 
-    # 4. before/after: kernel GCUPS per version at the largest configuration
+    # 4. before/after: throughput per version at the largest configuration.
+    # Uses total time (incl. transfers), not kernel_ms: v4's kernel_ms is the SUM
+    # of overlapping per-chunk kernel times and would understate its throughput.
     key = (big_batch, long_len)
     vs = [v for v in gpu_versions if key in by[v]]
-    vals = [by[v][key]["gcups_kernel"] for v in vs]
+    vals = [by[v][key]["gcups_total"] for v in vs]
     fig, ax = plt.subplots(figsize=(3.5, 2.6))
     bars = ax.bar(range(len(vs)), vals, color=[STYLE[v]["color"] for v in vs], width=0.6,
                   edgecolor="white", linewidth=1.5)
@@ -130,14 +132,14 @@ def main():
         ax.annotate(f"{val:.0f}", (b.get_x() + b.get_width() / 2, val), ha="center", va="bottom",
                     fontsize=8, xytext=(0, 2), textcoords="offset points")
     ax.set_xticks(range(len(vs)), vs)
-    ax.set_ylabel("Kernel throughput (GCUPS)")
+    ax.set_ylabel("Throughput incl. transfers (GCUPS)")
     ax.set_title(f"Each optimization, {big_batch} × {long_len}")
     ax.grid(axis="x", visible=False)
     ax.set_ylim(0, max(vals) * 1.15)
     save(fig, out_dir, "fig_versions_gcups")
 
     print(f"\nGPU: {gpu}. Captions: state that runtimes are medians of the repeats and include H2D/D2H"
-          f" transfers (fig 1-3), and that fig 4 is kernel-only throughput.")
+          f" transfers (all four figures).")
 
 
 if __name__ == "__main__":
