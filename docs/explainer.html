@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smith–Waterman บน GPU</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;600;700&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE everyday learning: a classmate explaining the project step by step, calm and exact
+   IDEA a DNA sequencing readout: bases in chromatogram colours (A green, C blue, G ink, T red) on a white lab sheet
+   PICTURE the dynamic-programming matrix itself, filled live by the CPU (cell by cell) and the GPU (diagonal by diagonal)
+   COLOUR white ground, near-black ink, orange = being computed, blue = kept on chip, green = good result, red = slower
+   TYPE IBM Plex Sans Thai for everything, IBM Plex Mono for code
+   LAYOUT full-width title, the live matrix as a wide band under it; sections below each pair text with its own animation; phone stacks */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1115);--ink:light-dark(#15171c,#e7e9ee);--mute:light-dark(#5c6470,#9aa3af);--line:light-dark(#dfe3e8,#2a2f38);--soft:light-dark(#f4f6f8,#171a21);--or:#f0641a;--bl:light-dark(#2f6fde,#5b8ff0);--gr:light-dark(#178a4a,#3cc47a);--rd:light-dark(#cf3328,#f0645a);--g:light-dark(#2b2f36,#c9ced6);--cell:light-dark(#eef1f5,#1d2129)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "IBM Plex Sans Thai",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(26px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1180px;margin:0 auto}
+h1{font-size:clamp(32px,5vw,50px);line-height:1.08;letter-spacing:-.02em;margin:0 0 10px;text-wrap:balance}
+h2{font-size:clamp(24px,3vw,32px);line-height:1.15;letter-spacing:-.01em;margin:0 0 10px;text-wrap:balance}
+h3{font-size:18px;margin:18px 0 6px}
+p{margin:0 0 12px;max-width:68ch}
+.lead{font-size:18px;color:var(--mute);max-width:62ch}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5em,1fr));gap:10px;margin:22px 0 0}
+.figs div{border-top:3px solid var(--ink);padding-top:6px}
+.figs b{display:block;font-size:clamp(24px,3vw,32px);line-height:1.1;white-space:nowrap}
+.figs span{font-size:14px;color:var(--mute)}
+nav{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:15px;border-block:1px solid var(--line);padding:10px max(5vw,16px)}
+nav a{color:var(--ink);text-decoration:none;border-bottom:2px solid transparent}
+nav a:hover{border-color:var(--or)}
+@media(min-width:900px){nav{position:sticky;top:0;background:var(--bg);z-index:5}}
+.row{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(18px,3vw,40px);align-items:start}
+@media(max-width:760px){.row{grid-template-columns:minmax(0,1fr)}}
+.fig{position:relative;min-height:300px;background:var(--soft);border:1px solid var(--line);border-radius:10px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{font-family:"IBM Plex Sans Thai",sans-serif;paint-order:stroke;stroke:var(--soft);stroke-width:3px}
+.ctl{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0 0}
+button{font:600 15px "IBM Plex Sans Thai",sans-serif;min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--ink)}button:focus-visible{outline:3px solid var(--bl);outline-offset:2px}
+button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.st{font-size:15px;color:var(--mute)}
+.key{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:14px;color:var(--mute);margin-top:8px}
+.key i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.res{font-size:15px;border-left:4px solid var(--gr);padding:4px 0 4px 12px;margin:12px 0}
+.res.bad{border-color:var(--rd)}
+.bars{display:grid;gap:8px;margin:12px 0}
+.bar{display:grid;grid-template-columns:4.5em minmax(0,1fr) 5.5em;gap:10px;align-items:center;font-size:15px}
+#membars .bar{grid-template-columns:9.5em minmax(0,1fr) 4.5em}
+.bar .t{height:22px;background:var(--cell);border-radius:4px;overflow:hidden}
+.bar .t i{display:block;height:100%;border-radius:4px;transition:width .4s}
+.bar .v{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left;white-space:normal}
+th{font-weight:600;color:var(--mute)}
+.scroll{overflow-x:auto}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px}
+pre{overflow-x:auto;background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:14px;font:13.5px/1.55 "IBM Plex Mono",monospace;margin:0}
+code{font-family:"IBM Plex Mono",monospace;font-size:.92em;overflow-wrap:anywhere}
+ol.x{padding-left:1.3em}ol.x li{margin:4px 0}
+.alt{background:var(--soft)}
+.alt .fig{background:var(--bg)}
+.alt svg text{stroke:var(--bg)}
+.small{font-size:14px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}}
+
+:root:not([data-lang=en]) [data-l=en]{display:none!important}
+:root[data-lang=en] [data-l=th]{display:none!important}
+.lang{display:inline-flex;gap:4px;margin-left:auto}
+.lang button{min-height:36px;padding:0 12px;font-size:14px}
+@media(prefers-reduced-motion:reduce){.bar .t i{transition:none}}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+<h1><span data-l="th">Smith–Waterman บน GPU: ทำงานยังไง และเร็วขึ้นได้ยังไง</span><span data-l="en">Smith–Waterman on a GPU: how it works and how we made it fast</span></h1>
+<p class="lead" data-l="th">โปรเจกต์ CPE 393 ของทีม WaWaWeeWa หาคะแนนความคล้ายของลำดับ DNA จำนวนมากพร้อมกันบน GPU ได้คำตอบตรงกับ CPU ทุกตัว ด้านล่างคือหัวใจของโปรเจกต์: CPU เติมตารางทีละช่อง ส่วน GPU เติมทีละเส้นทแยง</p>
+<p class="lead" data-l="en">Team WaWaWeeWa's CPE 393 project scores thousands of DNA sequence pairs at once on a GPU, with exactly the same answers as the CPU. Below is the core idea: the CPU fills the table one cell at a time, the GPU fills it one anti-diagonal at a time.</p>
+<div class="fig" id="hero" style="height:380px"><svg aria-label="CPU vs GPU filling the dynamic-programming table"></svg></div>
+<div class="ctl" data-for="hero"></div>
+<div class="key"><span><i style="background:var(--or)"></i><span data-l="th">กำลังคำนวณ</span><span data-l="en">being computed</span></span><span><i style="background:var(--bl)"></i><span data-l="th">GPU เก็บไว้ใช้ (2 เส้นก่อนหน้า)</span><span data-l="en">kept by the GPU (previous 2 diagonals)</span></span><span><i style="background:var(--cell);border:1px solid var(--line)"></i><span data-l="th">คำนวณแล้ว</span><span data-l="en">done</span></span><span><i style="border:2px solid var(--gr)"></i><span data-l="th">คะแนนสูงสุด (คำตอบ)</span><span data-l="en">highest score (the answer)</span></span></div>
+<div class="figs">
+<div><b>470×</b><span data-l="th">เร็วกว่า CPU 1 core (4096 คู่ × 2048 ตัว)</span><span data-l="en">faster than one CPU core (4096 pairs × 2048 bases)</span></div>
+<div><b>388 GCUPS</b><span data-l="th">พันล้านช่องต่อวินาที (เวอร์ชันดีสุด)</span><span data-l="en">billion cell updates per second (best version)</span></div>
+<div><b>90 / 90</b><span data-l="th">การรันที่คำตอบตรงกับ CPU ทุกตัว</span><span data-l="en">runs that matched the CPU exactly</span></div>
+<div><b>56 ms</b><span data-l="th">ค้นฐานข้อมูล 20,000 ลำดับ (CPU ใช้ 24.1 วินาที)</span><span data-l="en">to search 20,000 sequences (CPU: 24.1 s)</span></div>
+</div>
+</div></header>
+
+<nav aria-label="sections">
+<a href="#problem"><span data-l="th">1 ปัญหา</span><span data-l="en">1 Problem</span></a><a href="#memory"><span data-l="th">2 หน่วยความจำ</span><span data-l="en">2 Memory</span></a><a href="#v1">3 v0→v1</a><a href="#v2">4 v2</a><a href="#v3">5 v3</a><a href="#v4">6 v4</a><a href="#results"><span data-l="th">7 ผลลัพธ์</span><span data-l="en">7 Results</span></a><a href="#usecase"><span data-l="th">8 ใช้งานจริง</span><span data-l="en">8 Use case</span></a><a href="#code"><span data-l="th">9 โค้ด</span><span data-l="en">9 Code</span></a><a href="#lessons"><span data-l="th">10 สรุป</span><span data-l="en">10 Lessons</span></a>
+<span class="lang" role="group" aria-label="Language"><button id="lth">ไทย</button><button id="len">English</button></span>
+</nav>
+
+<section class="band" id="problem"><div class="wrap row">
+<div>
+<h2><span data-l="th">1. ปัญหาคืออะไร</span><span data-l="en">1. The problem</span></h2>
+<p data-l="th">Smith–Waterman หา "ช่วงที่คล้ายกันที่สุด" ของ DNA สองเส้น โดยสร้างตาราง H ที่มีช่องเท่ากับ (ความยาวเส้นแรก × ความยาวเส้นที่สอง) แต่ละช่องคำนวณจาก 3 ช่องรอบข้าง:</p>
+<p data-l="en">Smith–Waterman finds the most similar region of two DNA strands. It builds a table H with one cell per pair of letters (length of the first × length of the second), and each cell is computed from three neighbours:</p>
+<pre data-l="th">H[i][j] = max( 0,
+               H[i-1][j-1] + (ตัวอักษรตรงกัน ? +2 : -1),
+               H[i-1][j]   - 2,     // ช่องข้างบน
+               H[i][j-1]   - 2 )    // ช่องซ้าย</pre>
+<pre data-l="en">H[i][j] = max( 0,
+               H[i-1][j-1] + (letters match ? +2 : -1),
+               H[i-1][j]   - 2,     // cell above
+               H[i][j-1]   - 2 )    // cell to the left</pre>
+<p style="margin-top:12px" data-l="th">คำตอบคือค่ามากที่สุดในตาราง ลองคลิกช่องไหนก็ได้ในภาพเพื่อดูการคำนวณ</p>
+<p style="margin-top:12px" data-l="en">The answer is the largest value in the table. Click any cell in the picture to see how it is computed.</p>
+<p data-l="th"><b>ทำไมยาก:</b> ช่องหนึ่งต้องรอเพื่อนบ้าน 3 ช่อง ดูเหมือนต้องทำทีละช่อง แต่ช่องที่อยู่บน<b>เส้นทแยงเดียวกัน</b>ไม่ต้องรอกันเลย GPU จึงคำนวณทั้งเส้นพร้อมกันได้</p>
+<p data-l="en"><b>Why it is hard:</b> every cell waits for three neighbours, so it looks strictly sequential. But cells on the <b>same anti-diagonal</b> never wait for each other, so a GPU can compute a whole diagonal at once.</p>
+<p class="small" data-l="th">DNA สองเส้นยาว 100,000 ตัว ต้องคำนวณ 10,000 ล้านช่อง</p>
+<p class="small" data-l="en">Two strands of 100,000 bases need 10 billion cell updates.</p>
+</div>
+<div>
+<div class="fig" id="cellfig" style="height:360px"><svg aria-label="clickable table"></svg></div>
+<p class="st" id="cellinfo" style="margin-top:10px"></p>
+</div>
+</div></section>
+
+<section class="band alt" id="memory"><div class="wrap row">
+<div>
+<h2><span data-l="th">2. เก็บแค่ 3 เส้นทแยงก็พอ</span><span data-l="en">2. Three diagonals are enough</span></h2>
+<p data-l="th">ถ้าเก็บตารางทั้งตาราง งาน 4096 คู่ ยาว 2048 ต้องใช้ <b>68 GB</b> แต่การ์ดมีแค่ 8 GB</p>
+<p data-l="en">Storing the whole table for 4096 pairs of length 2048 would take <b>68 GB</b>; the card has 8 GB.</p>
+<p data-l="th">สังเกตว่าเส้นที่ k ใช้แค่เส้น k−1 และ k−2 เราจึงเก็บแค่ 3 เส้นแล้ว<b>หมุนใช้ซ้ำ</b>: เส้นใหม่เขียนทับเส้น k−3 ที่ไม่มีใครใช้แล้ว</p>
+<p data-l="en">Diagonal k only needs diagonals k−1 and k−2, so we keep three buffers and <b>rotate</b> them: the new diagonal overwrites k−3, which nobody needs any more.</p>
+<div class="bars" id="membars"></div>
+<p class="small" data-l="th">หลักเดียวกับ FlashAttention ที่ไม่เก็บเมทริกซ์ N×N ทั้งก้อน (สอนในวิชา)</p>
+<p class="small" data-l="en">The same principle as FlashAttention, which never stores the full N×N matrix (covered in class).</p>
+</div>
+<div>
+<div class="fig" id="buf" style="height:330px"><svg aria-label="three rotating buffers"></svg></div>
+<div class="ctl" data-for="buf"></div>
+</div>
+</div></section>
+
+<section class="band" id="v1"><div class="wrap row">
+<div>
+<h2><span data-l="th">3. v0 → v1: ย้ายข้อมูลไว้ใกล้ตัว</span><span data-l="en">3. v0 → v1: keep the data close</span></h2>
+<p data-l="th"><b>v0 (naive):</b> หนึ่ง block (128 thread) ดูแลหนึ่งคู่ ไล่ทีละเส้นทแยง เก็บ 3 เส้นไว้ใน global memory แล้วมี <code>__syncthreads()</code> คั่นทุกเส้น</p>
+<p data-l="en"><b>v0 (naive):</b> one block of 128 threads handles one pair, sweeping diagonal by diagonal, with the three buffers in global memory and a <code>__syncthreads()</code> between diagonals.</p>
+<p data-l="th"><b>v1:</b> ย้าย 3 เส้นไปไว้ใน <b>shared memory</b> ซึ่งอยู่บนชิป ใกล้กว่าและเร็วกว่า</p>
+<p data-l="en"><b>v1:</b> the three buffers move to <b>shared memory</b>, which is on the chip: closer and faster.</p>
+<div class="res"><span data-l="th">เร็วขึ้น <b>1.31×</b> และ Nsight ยืนยันว่าทราฟฟิกที่ L2 ลดจาก 64% เหลือ 0.7%</span><span data-l="en"><b>1.31×</b> faster; Nsight confirms L2 traffic fell from 64% to 0.7% of peak.</span></div>
+<p class="small" data-l="th">ทำไมได้แค่ 1.31× ทั้งที่ shared memory เร็วกว่าหลายเท่า: เพราะคอขวดจริงคือการรอ barrier ทุกเส้นทแยง ไม่ใช่การอ่านข้อมูล (ดูข้อ 5)</p>
+<p class="small" data-l="en">Why only 1.31× when shared memory is many times faster? The real bottleneck is waiting at the barrier on every diagonal, not reading data (see section 5).</p>
+</div>
+<div>
+<div class="fig" id="lat" style="height:300px"><svg aria-label="global vs shared memory distance"></svg></div>
+<div class="ctl" data-for="lat"></div>
+</div>
+</div></section>
+
+<section class="band alt" id="v2"><div class="wrap row">
+<div>
+<h2><span data-l="th">4. v2: constant memory ทำให้ช้าลง</span><span data-l="en">4. v2: constant memory made it slower</span></h2>
+<p data-l="th">ใน convolution (Week 6) ตัวกรองอยู่ใน constant memory เพราะ<b>ทุก thread อ่านค่าเดียวกัน</b> ฮาร์ดแวร์อ่านครั้งเดียวแล้วกระจายให้ทั้ง warp</p>
+<p data-l="en">In convolution (Week 6) the filter lives in constant memory because <b>every thread reads the same value</b>: the hardware reads it once and broadcasts it to the whole warp.</p>
+<p data-l="th">เราลองเอาตารางคะแนน 5×5 ไปไว้ใน constant memory แต่แต่ละ thread อ่าน<b>คนละช่อง</b> (ตามตัวอักษรของตัวเอง) ฮาร์ดแวร์จึงต้องอ่านทีละช่องต่อคิวกัน</p>
+<p data-l="en">We put the 5×5 score table in constant memory, but each thread reads a <b>different entry</b> (for its own pair of letters), so the hardware has to serve the entries one after another.</p>
+<div class="res bad"><span data-l="th">ช้าลง <b>2 เท่า</b> (0.51×) Nsight พบว่าเวลารอ 68% มาจากการรออ่านแบบนี้</span><span data-l="en"><b>2× slower</b> (0.51×); Nsight attributes 68% of the stall time to these reads.</span></div>
+<p class="small" data-l="th">บทเรียน: เทคนิคหนึ่งได้ผลก็ต่อเมื่อรูปแบบการอ่านข้อมูลตรงกับเงื่อนไขของมัน</p>
+<p class="small" data-l="en">Lesson: a technique only works when the access pattern matches its conditions.</p>
+</div>
+<div>
+<div class="tabs" id="cmode"><button class="on" data-m="0"><span data-l="th">convolution: อ่านช่องเดียวกัน</span><span data-l="en">convolution: same entry</span></button><button data-m="1"><span data-l="th">Smith–Waterman: อ่านคนละช่อง</span><span data-l="en">Smith–Waterman: different entries</span></button></div>
+<div class="fig" id="cst" style="height:300px"><svg aria-label="constant memory reads"></svg></div>
+<div class="ctl" data-for="cst"></div>
+</div>
+</div></section>
+
+<section class="band" id="v3"><div class="wrap row">
+<div>
+<h2><span data-l="th">5. v3: หนึ่ง warp ต่อหนึ่งคู่ ส่งค่าผ่าน shuffle</span><span data-l="en">5. v3: one warp per pair, values passed by shuffle</span></h2>
+<p data-l="th">v1 ต้องหยุดรอทั้ง block ทุกเส้นทแยง (ประมาณ 4,000 ครั้งต่อคู่) v3 เปลี่ยนวิธีแบ่งงาน:</p>
+<p data-l="en">v1 stops the whole block on every diagonal (about 4,000 times per pair). v3 changes the mapping:</p>
+<ol class="x" data-l="th">
+<li>หนึ่ง warp (32 thread) ดูแลหนึ่งคู่</li>
+<li>แต่ละ thread (lane) ดูแล 4 แถว และเดินช้ากว่า lane ก่อนหน้า 1 ก้าว เกิดเป็นขั้นบันได</li>
+<li>ค่าจากแถวบนส่งต่อด้วย <code>__shfl_up_sync</code> จาก register ถึง register ไม่ต้องผ่านหน่วยความจำ และไม่ต้องรอ barrier ของทั้ง block</li>
+</ol>
+<ol class="x" data-l="en">
+<li>One warp (32 threads) handles one pair.</li>
+<li>Each thread (lane) owns 4 rows and runs one step behind the lane above it, forming a staircase.</li>
+<li>The value from the row above arrives with <code>__shfl_up_sync</code>, register to register: no memory and no block-wide barrier.</li>
+</ol>
+<div class="res"><span data-l="th">เร็วขึ้น <b>2.69×</b> จาก v1 และใช้คำสั่งน้อยลงครึ่งหนึ่ง (0.70 เทียบกับ 1.41 พันล้านคำสั่ง)</span><span data-l="en"><b>2.69×</b> faster than v1, executing half the instructions (0.70 vs 1.41 billion).</span></div>
+<p class="small" data-l="th">รอบแรก v3 ช้ากว่า v1 ถึง 2–4 เท่า เพราะยังใช้ตาราง constant, ทำงานแค่ 1 แถวต่อ lane และใช้ shared memory จน occupancy ต่ำ พอแก้ครบสามข้อก็ได้ผลนี้</p>
+<p class="small" data-l="en">Our first v3 was 2–4× slower than v1: it still used the constant table, did only one row per lane, and used shared memory that capped occupancy. Fixing all three gave this result.</p>
+</div>
+<div>
+<div class="fig" id="shf" style="height:380px"><svg aria-label="warp shuffle staircase"></svg></div>
+<div class="ctl" data-for="shf"></div>
+<div class="key"><span><i style="background:var(--or)"></i><span data-l="th">คอลัมน์ที่ lane กำลังคำนวณ</span><span data-l="en">column the lane is computing</span></span><span><i style="background:var(--bl)"></i><span data-l="th">ลูกศร = ค่าที่ส่งผ่าน shuffle</span><span data-l="en">arrow = value passed by shuffle</span></span></div>
+</div>
+</div></section>
+
+<section class="band alt" id="v4"><div class="wrap row">
+<div>
+<h2><span data-l="th">6. v4: streams ช่วยได้นิดเดียว</span><span data-l="en">6. v4: streams help only a little</span></h2>
+<p data-l="th">แบ่ง batch เป็นก้อน ใช้ 3 streams ให้การ copy ทำงานไปพร้อมกับการคำนวณ (Week 8)</p>
+<p data-l="en">The batch is split into chunks on 3 streams so that copies can run while kernels compute (Week 8).</p>
+<p data-l="th"><b>ปัญหาแรก:</b> สั่งงานแบบ depth-first บนการ์ดที่มี copy engine ตัวเดียว คำสั่ง copy ขากลับของก้อนแรกไปขวางคำสั่ง copy ขาไปของก้อนถัดไป ลองกดสลับดูในภาพ</p>
+<p data-l="en"><b>First problem:</b> issuing work depth-first on a card with a single copy engine makes one chunk's download block the next chunk's upload. Switch the modes in the picture.</p>
+<p data-l="th"><b>แก้แล้วก็ยังได้แค่ 1–4%:</b> เพราะการ copy ใช้เวลาแค่ 3.4% ของทั้งหมด ตามกฎของ Amdahl ซ่อนเวลาได้ไม่เกินนั้น</p>
+<p data-l="en"><b>Even fixed, only 1–4%:</b> copies take just 3.4% of the time, so by Amdahl's law that is all there is to hide.</p>
+<div class="res"><span data-l="th">เร็วขึ้น <b>1.01–1.04×</b> จาก v3 ส่วน Nsight Systems ยืนยันว่ามี kernel รันพร้อมกันสูงสุด 3 ตัว</span><span data-l="en"><b>1.01–1.04×</b> over v3; Nsight Systems shows up to 3 kernels running at once.</span></div>
+</div>
+<div>
+<div class="tabs" id="smode"><button class="on" data-m="0"><span data-l="th">depth-first (ครั้งแรก)</span><span data-l="en">depth-first (first try)</span></button><button data-m="1"><span data-l="th">breadth-first (แก้แล้ว)</span><span data-l="en">breadth-first (fixed)</span></button></div>
+<div class="fig" id="gantt" style="height:250px"><svg aria-label="streams timeline"></svg></div>
+<div class="ctl" data-for="gantt"></div>
+<p class="small" style="margin-top:8px" data-l="th">แผนภาพจำลองลำดับงาน: kernel ใช้ GPU เต็มอยู่แล้ว จึงต่อกันเป็นแถว ส่วนสัดส่วน copy ขยายให้มองเห็นง่าย</p>
+<p class="small" style="margin-top:8px" data-l="en">Schematic of the issue order: kernels already fill the GPU, so they queue one after another; copy times are enlarged so they are visible.</p>
+</div>
+</div></section>
+
+<section class="band" id="results"><div class="wrap">
+<h2><span data-l="th">7. ผลลัพธ์: warp shuffle คือตัวเปลี่ยนเกม</span><span data-l="en">7. Results: warp shuffle is what changed the game</span></h2>
+<p data-l="th">วัดบน RTX 5060 Laptop ใช้ค่า median ของ 5 รอบ รวมเวลา copy ข้อมูลไป-กลับแล้ว คำตอบของทุกเวอร์ชันตรงกับ CPU ครบ 90 จาก 90 การรัน</p>
+<p data-l="en">Measured on an RTX 5060 Laptop GPU, median of 5 runs, including host↔device copies. Every version matched the CPU in all 90 runs.</p>
+<div class="row">
+<div>
+<h3><span data-l="th">ความเร็ว (GCUPS) ที่ 4096 คู่ × 2048</span><span data-l="en">Throughput (GCUPS) at 4096 pairs × 2048</span></h3>
+<div class="bars" id="gbars"></div>
+<div class="ctl"><button id="race"><span data-l="th">ดูการแข่ง (ช้าลง 50 เท่า)</span><span data-l="en">Race them (50× slower than real)</span></button><span class="st" id="racest"></span></div>
+</div>
+<div>
+<h3><span data-l="th">เร็วกว่า CPU กี่เท่า เมื่อ DNA ยาวขึ้น (4096 คู่)</span><span data-l="en">Speedup over the CPU as sequences grow (4096 pairs)</span></h3>
+<div class="fig" id="spd" style="height:300px"><svg aria-label="speedup chart"></svg></div>
+<div class="key" id="spdkey"></div>
+</div>
+</div>
+<h3><span data-l="th">หลักฐานจาก Nsight Compute (1024 คู่ × 1024)</span><span data-l="en">Evidence from Nsight Compute (1024 pairs × 1024)</span></h3>
+<div class="scroll"><table>
+<thead><tr><th><span data-l="th">ตัวชี้วัด</span><span data-l="en">Metric</span></th><th>v0</th><th>v1</th><th>v2</th><th>v3</th></tr></thead>
+<tbody>
+<tr><td><span data-l="th">จำนวนคำสั่งที่รัน (พันล้าน)</span><span data-l="en">Instructions executed (billions)</span></td><td>1.52</td><td>1.41</td><td>1.44</td><td><b>0.70</b></td></tr>
+<tr><td><span data-l="th">คำสั่งต่อรอบนาฬิกา (IPC)</span><span data-l="en">Instructions per cycle (IPC)</span></td><td>2.89</td><td>3.13</td><td><b>1.48</b></td><td>3.32</td></tr>
+<tr><td><span data-l="th">L2 throughput (% ของสูงสุด)</span><span data-l="en">L2 throughput (% of peak)</span></td><td><b>64</b></td><td>0.7</td><td>0.3</td><td>6.9</td></tr>
+<tr><td><span data-l="th">DRAM throughput (% ของสูงสุด)</span><span data-l="en">DRAM throughput (% of peak)</span></td><td>0.5</td><td>0.4</td><td>0.4</td><td>0.5</td></tr>
+</tbody></table></div>
+<p class="small" style="margin-top:8px" data-l="th">DRAM ใช้ไม่ถึง 1% ทุกเวอร์ชัน แปลว่าโจทย์นี้ไม่ได้ติดที่แบนด์วิดท์ แต่ติดที่การรอและการ sync จึงต้องแก้ด้วยการลด barrier (v3) ไม่ใช่ด้วยการย้ายข้อมูล</p>
+<p class="small" style="margin-top:8px" data-l="en">DRAM stays under 1% in every version: the kernel is not bandwidth-bound but latency- and sync-bound, so removing barriers (v3) helped far more than moving data.</p>
+</div></section>
+
+<section class="band alt" id="usecase"><div class="wrap row">
+<div>
+<h2><span data-l="th">8. ใช้งานจริง: ค้นหาในฐานข้อมูล DNA</span><span data-l="en">8. Real use: searching a DNA database</span></h2>
+<p data-l="th">งานหลักของ Smith–Waterman ในโลกจริงคือเอา DNA หนึ่งเส้นไปเทียบกับทั้งฐานข้อมูล เพื่อหาเส้นที่คล้ายที่สุด (เครื่องมืออย่าง CUDASW++ ทำงานนี้)</p>
+<p data-l="en">The main real-world job of Smith–Waterman is comparing one sequence against a whole database to find the most similar entries (what tools such as CUDASW++ do).</p>
+<p data-l="th">เราสร้างฐานข้อมูล 20,000 ลำดับ แล้วซ่อน "ญาติ" ไว้ 6 ตัว ได้แก่ สำเนาที่กลายพันธุ์ 5–40% และชิ้นส่วน 250 ตัวที่ฝังอยู่ในลำดับอื่น ซึ่ง<b>จะเจอได้ก็ด้วย local alignment เท่านั้น</b></p>
+<p data-l="en">We built a database of 20,000 sequences and hid six relatives of the query: copies with 5–40% mutations, and a 250-base fragment buried inside unrelated DNA that <b>only a local alignment can find</b>.</p>
+<div class="res"><span data-l="th">GPU ใช้ 55.9 ms ส่วน CPU ใช้ 24.1 วินาที (<b>431×</b>) และเจอญาติครบทั้ง 6 ตัวที่อันดับ 1–6</span><span data-l="en">GPU 55.9 ms vs CPU 24.1 s (<b>431×</b>); all six relatives ranked 1–6.</span></div>
+<div class="ctl"><button id="ucrace"><span data-l="th">แข่งค้นฐานข้อมูล (เวลาจริง)</span><span data-l="en">Race the search (real time)</span></button><span class="st" id="ucst"></span></div>
+<div class="bars" id="ucbars"></div>
+</div>
+<div>
+<div class="scroll"><table id="hits">
+<thead><tr><th><span data-l="th">อันดับ</span><span data-l="en">Rank</span></th><th><span data-l="th">คะแนน</span><span data-l="en">Score</span></th><th><span data-l="th">ลำดับในฐานข้อมูล</span><span data-l="en">Database entry</span></th></tr></thead><tbody></tbody></table></div>
+<p class="small" style="margin-top:8px" data-l="th">ลำดับสุ่มที่ไม่เกี่ยวข้องได้คะแนนสูงสุดแค่ 539 ส่วนชิ้นส่วนที่ฝังไว้ได้ 786 ห่างชัดเจน</p>
+<p class="small" style="margin-top:8px" data-l="en">The best unrelated sequence scored only 539; the buried fragment scored 786, a clear gap.</p>
+</div>
+</div></section>
+
+<section class="band" id="code"><div class="wrap">
+<h2><span data-l="th">9. โค้ดส่วนสำคัญของแต่ละเวอร์ชัน</span><span data-l="en">9. The key code of each version</span></h2>
+<div class="tabs" id="ctabs"></div>
+<div class="row">
+<div><pre id="csrc"></pre><div class="ctl"><button id="copy"><span data-l="th">คัดลอกโค้ด</span><span data-l="en">Copy code</span></button><span class="st" id="copyst"></span></div></div>
+<div id="cexp"></div>
+</div>
+</div></section>
+
+<section class="band alt" id="lessons"><div class="wrap">
+<h2><span data-l="th">10. สรุปสิ่งที่ได้เรียนรู้</span><span data-l="en">10. What we learned</span></h2>
+<ol class="x" data-l="th">
+<li><b>หาคอขวดก่อนแก้:</b> โจทย์นี้ใช้ DRAM ไม่ถึง 1% การย้ายข้อมูลจึงได้แค่ 1.3× ส่วนการตัด barrier ได้ 2.7×</li>
+<li><b>ทุก optimization เป็นแค่สมมติฐาน:</b> constant memory และ streams ไม่ได้ผลอย่างที่คิด และสไลด์ในวิชาก็บอกเงื่อนไขไว้แล้ว</li>
+<li><b>profiler เป็นกรรมการ:</b> Nsight ยืนยันคำอธิบายของ v1, v2 และแก้คำอธิบายเรื่อง v4 ที่เราเข้าใจผิด</li>
+<li><b>GPU ต้องมีงานมากพอ:</b> ยิ่ง batch ใหญ่และ DNA ยาว ยิ่งเร็วขึ้น (256 คู่ได้ 228 GCUPS ส่วน 4096 คู่ได้ 385)</li>
+<li><b>ถูกต้องก่อนเร็ว:</b> ทุกเวอร์ชันต้องได้คำตอบตรงกับ CPU ทุกไบต์ก่อน merge</li>
+</ol>
+<ol class="x" data-l="en">
+<li><b>Find the bottleneck first:</b> this kernel uses under 1% of DRAM bandwidth, so moving data gave 1.3× while removing barriers gave 2.7×.</li>
+<li><b>Every optimization is a hypothesis:</b> constant memory and streams did not pay off, and the lecture slides already stated the conditions they need.</li>
+<li><b>The profiler is the referee:</b> Nsight confirmed our explanations of v1 and v2 and corrected our first explanation of v4.</li>
+<li><b>GPUs need enough work:</b> larger batches and longer sequences are faster (228 GCUPS at 256 pairs, 385 at 4096).</li>
+<li><b>Correct before fast:</b> every version had to match the CPU byte for byte before it was merged.</li>
+</ol>
+<p class="small"><span data-l="th">ข้อมูลทั้งหมดจาก repo:</span><span data-l="en">All data from the repository:</span> github.com/Rabbitboomy/cpe393-smith-waterman (results/RESULTS.md, results/nsight)</p>
+</div></section>
+<script>
+{
+const NS='http://www.w3.org/2000/svg';
+const RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const el=(t,a,txt)=>{const e=document.createElementNS(NS,t);for(const k in a){if(k==='stroke'&&a[k]==='none')e.style.stroke='none';else e.setAttribute(k,a[k]);}if(txt!=null)e.textContent=txt;return e;};
+const BASE={A:'var(--gr)',C:'var(--bl)',G:'var(--g)',T:'var(--rd)'};
+
+// language
+let LANG='th';
+try{LANG=location.hash==='#en'?'en':(localStorage.getItem('swlang')||'th');}catch(e){}
+const tr=(th,en)=>LANG==='en'?en:th;
+const redraw=[];
+const setLang=l=>{LANG=l;document.documentElement.dataset.lang=l;document.documentElement.lang=l;
+  document.getElementById('lth').classList.toggle('on',l==='th');document.getElementById('len').classList.toggle('on',l==='en');
+  try{localStorage.setItem('swlang',l);}catch(e){}redraw.forEach(f=>f());};
+document.getElementById('lth').onclick=()=>setLang('th');
+document.getElementById('len').onclick=()=>setLang('en');
+
+// generic step player: draw(svg,i,W,H) returns status text
+const players={};
+function player(id,n,draw,ms,start){
+  const box=document.getElementById(id),svg=box.querySelector('svg'),ctl=document.querySelector(`.ctl[data-for="${id}"]`);
+  let i=start,tm=null;
+  ctl.innerHTML='<button class="pb"></button><button class="sb"></button><button class="rb"></button><span class="st"></span>';
+  const pb=ctl.querySelector('.pb'),sb=ctl.querySelector('.sb'),rb=ctl.querySelector('.rb'),st=ctl.querySelector('.st');
+  const labels=()=>{pb.textContent=tm?tr('หยุด','Pause'):tr('เล่น','Play');sb.textContent=tr('ทีละขั้น','Step');rb.textContent=tr('เริ่มใหม่','Restart');};
+  const render=()=>{labels();st.textContent=draw(svg,i,svg.clientWidth,svg.clientHeight)||'';};
+  const stop=()=>{clearInterval(tm);tm=null;labels();};
+  const play=()=>{if(i>=n)i=0;tm=setInterval(()=>{i++;render();if(i>=n)stop();},ms);labels();};
+  pb.onclick=()=>tm?stop():play();
+  sb.onclick=()=>{stop();i=i>=n?0:i+1;render();};
+  rb.onclick=()=>{stop();i=0;render();};
+  const ro=new ResizeObserver(render);ro.observe(svg);
+  redraw.push(render);
+  players[id]={render,setN:v=>{n=v;},reset:()=>{stop();i=start;render();}};
+}
+
+// Smith-Waterman on a small example (same scoring as the project)
+const A='GATTACA',B='GCATGCAT';
+const n=A.length,m=B.length;
+const H=[...Array(n+1)].map(()=>Array(m+1).fill(0));let best=0,bi=0,bj=0;
+for(let i=1;i<=n;i++)for(let j=1;j<=m;j++){const s=A[i-1]===B[j-1]?2:-1;const h=Math.max(0,H[i-1][j-1]+s,H[i-1][j]-2,H[i][j-1]-2);H[i][j]=h;if(h>best){best=h;bi=i;bj=j;}}
+
+function grid(svg,x0,y0,cs,state,title,showVals,onCell){
+  if(title)svg.appendChild(el('text',{x:x0-20,y:y0-30,'font-size':15,'font-weight':600,fill:'var(--ink)'},title));
+  for(let j=1;j<=m;j++)svg.appendChild(el('text',{x:x0+(j-.5)*cs,y:y0-6,'text-anchor':'middle','font-size':Math.min(15,cs*.55),'font-weight':700,fill:BASE[B[j-1]]},B[j-1]));
+  for(let i=1;i<=n;i++)svg.appendChild(el('text',{x:x0-8,y:y0+(i-.5)*cs+5,'text-anchor':'end','font-size':Math.min(15,cs*.55),'font-weight':700,fill:BASE[A[i-1]]},A[i-1]));
+  for(let i=1;i<=n;i++)for(let j=1;j<=m;j++){
+    const s=state(i,j),fill={cur:'var(--or)',keep:'var(--bl)',done:'var(--cell)',none:'var(--bg)'}[s];
+    const r=el('rect',{x:x0+(j-1)*cs+1,y:y0+(i-1)*cs+1,width:cs-2,height:cs-2,rx:3,fill,stroke:'var(--line)'});
+    if(onCell){r.style.cursor='pointer';r.onclick=()=>onCell(i,j);}
+    svg.appendChild(r);
+    if(s!=='none'&&showVals&&cs>=18){const t=el('text',{x:x0+(j-.5)*cs,y:y0+(i-.5)*cs+4,'text-anchor':'middle','font-size':Math.min(13,cs*.45),fill:s==='done'?'var(--ink)':'#fff',stroke:'none'},H[i][j]);t.style.pointerEvents='none';svg.appendChild(t);}
+    if(i===bi&&j===bj&&s!=='none')svg.appendChild(el('rect',{x:x0+(j-1)*cs+.5,y:y0+(i-1)*cs+.5,width:cs-1,height:cs-1,rx:4,fill:'none',stroke:'var(--gr)','stroke-width':3}));
+  }
+}
+
+// HERO: CPU row-by-row vs GPU anti-diagonal
+const T=n*m,TG=n+m-1;
+const gpuFilled=t=>{let c=0;for(let i=1;i<=n;i++)for(let j=1;j<=m;j++)if(i+j<=t+1)c++;return c;};
+player('hero',T,(svg,t,W,Hh)=>{
+  svg.innerHTML='';
+  const side=W>=640, pw=side?W/2:W, ph=side?Hh:Hh/2;
+  const want=side?'380px':'600px';if(svg.parentElement.style.height!==want)svg.parentElement.style.height=want;
+  const cs=Math.max(12,Math.min((pw-70)/m,(ph-84)/n));
+  const gw=cs*m, ox=(pw-gw)/2+14;
+  const cpu=(i,j)=>{const idx=(i-1)*m+(j-1);return idx<t-1?'done':idx===t-1?'cur':'none';};
+  const gpu=(i,j)=>{const k=i+j,c=Math.min(t,TG)+1;return k<c-2?'done':k===c?'cur':k<c?'keep':'none';};
+  const gpuState=t>=TG?(()=>'done'):gpu;
+  grid(svg,ox,64,cs,cpu,tr(`CPU: ทีละช่อง (${Math.min(t,T)}/${T})`,`CPU: cell by cell (${Math.min(t,T)}/${T})`),true);
+  grid(svg,(side?pw:0)+ox,(side?0:ph)+64,cs,gpuState,t>=TG?tr(`GPU: เสร็จใน ${TG} ขั้น`,`GPU: done in ${TG} steps`):tr(`GPU: ทีละเส้นทแยง (${t}/${TG})`,`GPU: diagonal by diagonal (${t}/${TG})`),true);
+  return tr(`ขั้นที่ ${t}: CPU เติมไป ${Math.min(t,T)} ช่อง, GPU เติมไป ${gpuFilled(t)} ช่อง จาก ${T}  ·  คะแนนสูงสุด = ${best}`,
+            `Step ${t}: CPU has filled ${Math.min(t,T)} cells, GPU ${gpuFilled(t)} of ${T}  ·  best score = ${best}`);
+},RM?400:260,9);
+
+// clickable cell explanation
+{
+  let sel=[bi,bj];
+  const info=document.getElementById('cellinfo');
+  const draw=()=>{
+    const svg=document.querySelector('#cellfig svg'),W=svg.clientWidth,Hh=svg.clientHeight;svg.innerHTML='';
+    const cs=Math.max(14,Math.min((W-60)/m,(Hh-50)/n)),ox=(W-cs*m)/2+12;
+    const [si,sj]=sel;
+    const st=(i,j)=>i===si&&j===sj?'cur':((i===si-1&&(j===sj||j===sj-1))||(i===si&&j===sj-1))?'keep':'done';
+    grid(svg,ox,40,cs,st,'',true,(i,j)=>{sel=[i,j];draw();});
+    const s=A[si-1]===B[sj-1]?2:-1,d=H[si-1][sj-1],u=H[si-1][sj],l=H[si][sj-1];
+    info.innerHTML=tr(`ช่อง (${si},${sj}): ${A[si-1]} กับ ${B[sj-1]} ${s>0?'ตรงกัน +2':'ไม่ตรง −1'} → max(0, ${d}${s>0?'+2':'−1'}=${d+s}, บน ${u}−2=${u-2}, ซ้าย ${l}−2=${l-2}) = <b>${H[si][sj]}</b>`,
+      `Cell (${si},${sj}): ${A[si-1]} vs ${B[sj-1]} ${s>0?'match +2':'mismatch −1'} → max(0, ${d}${s>0?'+2':'−1'}=${d+s}, above ${u}−2=${u-2}, left ${l}−2=${l-2}) = <b>${H[si][sj]}</b>`);
+  };
+  const ro2=new ResizeObserver(draw);ro2.observe(document.querySelector('#cellfig svg'));
+  redraw.push(draw);
+}
+
+// memory bars
+{
+  const draw=()=>{const rows=[[tr('ทั้งตาราง','Whole table'),68,'68 GB','var(--rd)'],[tr('หน่วยความจำการ์ด','GPU memory'),8,'8 GB','var(--mute)'],[tr('3 เส้นทแยง','3 diagonals'),0.1,'0.1 GB','var(--gr)']];
+    document.getElementById('membars').innerHTML=rows.map(r=>`<div class="bar"><span>${r[0]}</span><div class="t"><i style="width:${Math.max(.6,r[1]/68*100)}%;background:${r[3]}"></i></div><span class="v">${r[2]}</span></div>`).join('');};
+  draw();redraw.push(draw);
+}
+
+// rotating buffers
+{
+  const N=6,M=9,K=N+M-1;
+  player('buf',K-1,(svg,s,W,Hh)=>{
+    svg.innerHTML='';const k=s+2;
+    const cs=Math.max(12,Math.min((W*.55-30)/M,(Hh-40)/N)),ox=16,oy=24;
+    for(let i=1;i<=N;i++)for(let j=1;j<=M;j++){const d=i+j;const f=d===k?'var(--or)':(d===k-1||d===k-2)?'var(--bl)':d<k?'var(--cell)':'var(--bg)';svg.appendChild(el('rect',{x:ox+(j-1)*cs+1,y:oy+(i-1)*cs+1,width:cs-2,height:cs-2,rx:3,fill:f,stroke:'var(--line)'}));if(cs>=18)svg.appendChild(el('text',{x:ox+(j-.5)*cs,y:oy+(i-.5)*cs+4,'text-anchor':'middle','font-size':11,fill:d>=k-2&&d<=k?'#fff':'var(--mute)',stroke:'none'},d));}
+    const bx=ox+M*cs+24,bw=W-bx-14,bh=Math.min(54,(Hh-60)/3);
+    svg.appendChild(el('text',{x:bx,y:oy+4,'font-size':14,'font-weight':600,fill:'var(--ink)'},tr('บัฟเฟอร์ 3 ตัว','3 buffers')));
+    ['A','B','C'].forEach((nm,q)=>{
+      const holds=[k,k-1,k-2].find(v=>((v%3)+3)%3===q);
+      const y=oy+18+q*(bh+10);
+      svg.appendChild(el('rect',{x:bx,y,width:bw,height:bh,rx:8,fill:holds===k?'var(--or)':'var(--bl)'}));
+      svg.appendChild(el('text',{x:bx+10,y:y+bh/2+5,'font-size':13,fill:'#fff',stroke:'none'},`${nm}: ${tr('เส้น','diag')} ${holds} ${holds===k?tr('เขียน','writing'):holds===k-1?'k−1':'k−2'}`));
+    });
+    return tr(`เส้นที่ ${k} เขียนทับบัฟเฟอร์ที่เคยเก็บเส้น ${k-3}`,`Diagonal ${k} overwrites the buffer that held diagonal ${k-3}`);
+  },RM?700:550,4);
+}
+
+// latency: global vs shared (continuous dots)
+{
+  const box=document.getElementById('lat'),svg=box.querySelector('svg'),ctl=document.querySelector('.ctl[data-for="lat"]');
+  ctl.innerHTML='<button class="pb"></button><span class="st"></span>';
+  const pb=ctl.querySelector('.pb'),st=ctl.querySelector('.st');
+  let run=false,t0=0,ph=.35,raf=0;
+  const draw=()=>{
+    pb.textContent=run?tr('หยุด','Pause'):tr('เล่น','Play');
+    st.textContent=tr('จุดคือคำขออ่าน/เขียน buffer ระยะทางแทน latency (L2 ~200 รอบ, shared ~20 รอบ จากสไลด์ Week 9)','Dots are buffer reads/writes; distance stands for latency (L2 ~200 cycles, shared ~20 cycles, Week 9 slides)');
+    const W=svg.clientWidth,Hh=svg.clientHeight;svg.innerHTML='';
+    const rows=[[tr('v0: buffer ใน global memory','v0: buffers in global memory'),W-150,'L2 / global'],[tr('v1: buffer ใน shared memory','v1: buffers in shared memory'),Math.min(150,W*.3),tr('shared (บนชิป)','shared (on chip)')]];
+    rows.forEach((r,q)=>{
+      const y=50+q*(Hh-70)/1.6,x0=24;
+      svg.appendChild(el('text',{x:x0,y:y-18,'font-size':14,'font-weight':600,fill:'var(--ink)'},r[0]));
+      svg.appendChild(el('rect',{x:x0,y:y-12,width:70,height:44,rx:8,fill:'var(--or)'}));
+      svg.appendChild(el('text',{x:x0+35,y:y+15,'text-anchor':'middle','font-size':13,fill:'#fff',stroke:'none'},'threads'));
+      const xe=x0+r[1]-20;
+      svg.appendChild(el('line',{x1:x0+72,y1:y+10,x2:xe-6,y2:y+10,stroke:'var(--line)','stroke-width':3}));
+      svg.appendChild(el('rect',{x:xe-6,y:y-12,width:104,height:44,rx:8,fill:'var(--bl)'}));
+      svg.appendChild(el('text',{x:xe-6+52,y:y+15,'text-anchor':'middle','font-size':12,fill:'#fff',stroke:'none'},r[2]));
+      const L=xe-6-(x0+72);
+      for(let d=0;d<4;d++){const p=((ph*(q?6:1))+d/4)%1;const tri=p<.5?p*2:2-p*2;svg.appendChild(el('circle',{cx:x0+72+tri*L,cy:y+10,r:6,fill:'var(--ink)'}));}
+    });
+  };
+  const loop=ts=>{if(!run)return;if(!t0)t0=ts;ph=((ts-t0)/4000)%1;draw();raf=requestAnimationFrame(loop);};
+  pb.onclick=()=>{run=!run;t0=0;draw();if(run&&!RM)raf=requestAnimationFrame(loop);};
+  const ro3=new ResizeObserver(draw);ro3.observe(svg);
+  redraw.push(draw);
+}
+
+// constant memory broadcast vs serialized
+{
+  let mode=0;const L=16;
+  let s1=7;const rnd=()=>(s1=s1*16807%2147483647)/2147483647;
+  const want=[...Array(L)].map(()=>[Math.floor(rnd()*4),Math.floor(rnd()*4)]);
+  const groups=()=>{if(!mode)return[[...Array(L).keys()]];const g={};want.forEach((w,l)=>{(g[w.join()]??=[]).push(l);});return Object.values(g);};
+  player('cst',16,(svg,s,W,Hh)=>{
+    svg.innerHTML='';const G=groups(),done=Math.min(s,G.length);
+    const lw=Math.min(36,(W-40)/L),lx=(W-lw*L)/2;
+    svg.appendChild(el('text',{x:lx,y:22,'font-size':14,'font-weight':600,fill:'var(--ink)'},tr('16 thread (ครึ่ง warp) อยากอ่านตารางคะแนน','16 threads (half a warp) want the score table')));
+    const cs=Math.min(40,(Hh-150)/5),tx=(W-cs*5)/2,ty=Hh-cs*5-18;
+    for(let r=0;r<5;r++)for(let c=0;c<5;c++)svg.appendChild(el('rect',{x:tx+c*cs+1,y:ty+r*cs+1,width:cs-2,height:cs-2,rx:3,fill:'var(--cell)',stroke:'var(--line)'}));
+    G.forEach((g,q)=>{const w=mode?want[g[0]]:[2,2];const served=q<done,cur=q===done-1;
+      if(served){const cx=tx+(w[1]+.5)*cs,cy=ty+(w[0]+.5)*cs;svg.appendChild(el('rect',{x:tx+w[1]*cs+1,y:ty+w[0]*cs+1,width:cs-2,height:cs-2,rx:3,fill:cur?'var(--or)':'var(--bl)'}));
+        g.forEach(l=>svg.appendChild(el('line',{x1:lx+(l+.5)*lw,y1:58,x2:cx,y2:cy,stroke:cur?'var(--or)':'var(--bl)','stroke-width':cur?2:1,opacity:cur?1:.35})));}});
+    for(let l=0;l<L;l++){const q=G.findIndex(g=>g.includes(l));svg.appendChild(el('rect',{x:lx+l*lw+2,y:34,width:lw-4,height:22,rx:4,fill:q<done?'var(--gr)':'var(--line)'}));}
+    return mode?tr(`อ่านไปแล้ว ${done} จาก ${G.length} รอบ: แต่ละรอบช่วยได้แค่ thread ที่อยากได้ช่องเดียวกัน`,`${done} of ${G.length} reads: each read serves only the threads that want that entry`)
+               :tr(`อ่าน ${done} รอบ: ทุก thread ได้ค่าพร้อมกัน (broadcast)`,`${done} read: every thread gets the value at once (broadcast)`);
+  },RM?800:600,1);
+  document.querySelectorAll('#cmode button').forEach(b=>b.onclick=()=>{mode=+b.dataset.m;document.querySelectorAll('#cmode button').forEach(x=>x.classList.toggle('on',x===b));players.cst.setN(groups().length);players.cst.reset();});
+  players.cst.setN(1);
+}
+
+// warp shuffle staircase
+{
+  const LN=8,R=4,MC=18,S=MC+LN-1;
+  player('shf',S,(svg,s,W,Hh)=>{
+    svg.innerHTML='';const rows=LN*R;
+    const cs=Math.max(6,Math.min((W-80)/MC,(Hh-36)/rows)),ox=70,oy=26;
+    svg.appendChild(el('text',{x:ox,y:16,'font-size':13,fill:'var(--mute)'},tr(`คอลัมน์ j → (ขั้นที่ ${s})`,`column j → (step ${s})`)));
+    for(let l=0;l<LN;l++){
+      const y0=oy+l*R*cs,j=s-l+1;
+      svg.appendChild(el('text',{x:ox-8,y:y0+R*cs/2+5,'text-anchor':'end','font-size':13,fill:'var(--ink)'},`lane ${l}`));
+      for(let r=0;r<R;r++)for(let c=1;c<=MC;c++){const f=c===j?'var(--or)':c<j?'var(--cell)':'var(--bg)';svg.appendChild(el('rect',{x:ox+(c-1)*cs+.5,y:y0+r*cs+.5,width:cs-1,height:cs-1,fill:f,stroke:'var(--line)','stroke-width':.5}));}
+      svg.appendChild(el('line',{x1:ox,y1:y0,x2:ox+MC*cs,y2:y0,stroke:'var(--ink)','stroke-width':l?1:0}));
+      if(l>0&&j>=1&&j<=MC){const x=ox+(j-.5)*cs;svg.appendChild(el('line',{x1:x,y1:y0-cs*.5,x2:x,y2:y0+cs*.5,stroke:'var(--bl)','stroke-width':2.5}));svg.appendChild(el('circle',{cx:x,cy:y0+cs*.5,r:3,fill:'var(--bl)'}));}
+    }
+    const act=[...Array(LN).keys()].filter(l=>{const j=s-l+1;return j>=1&&j<=MC;}).length;
+    return tr(`ขั้นที่ ${s}: ${act} lane ทำงานพร้อมกัน แต่ละ lane คิด 4 ช่อง และรับค่าจาก lane ข้างบนผ่าน shuffle (ภาพย่อ: 8 lane, ของจริง 32 lane)`,
+              `Step ${s}: ${act} lanes work at once; each computes 4 cells and receives a value from the lane above by shuffle (shown: 8 lanes; real warps have 32)`);
+  },RM?600:380,9);
+}
+
+// streams gantt
+{
+  let mode=0;
+  const sched=()=>{
+    const Hd=.3,K=6,D=.1,C=4,ev=[];let ce=0,ke=0;
+    if(!mode){for(let c=0;c<C;c++){const h0=ce;ce=h0+Hd;ev.push(['copy',h0,ce,`H${c}`,'var(--bl)']);const k0=Math.max(ce,ke);ke=k0+K;ev.push(['gpu',k0,ke,`K${c}`,'var(--or)']);const d0=Math.max(ce,ke);ce=d0+D;ev.push(['copy',d0,ce,`D${c}`,'var(--gr)']);}}
+    else{const hEnd=[];for(let c=0;c<C;c++){const h0=ce;ce+=Hd;hEnd.push(ce);ev.push(['copy',h0,ce,`H${c}`,'var(--bl)']);}const kEnd=[];for(let c=0;c<C;c++){const k0=Math.max(hEnd[c],ke);ke=k0+K;kEnd.push(ke);ev.push(['gpu',k0,ke,`K${c}`,'var(--or)']);}for(let c=0;c<C;c++){const d0=Math.max(ce,kEnd[c]);ce=d0+D;ev.push(['copy',d0,ce,`D${c}`,'var(--gr)']);}}
+    return ev;};
+  const TMAX=26;
+  player('gantt',40,(svg,s,W,Hh)=>{
+    svg.innerHTML='';const ev=sched(),end=Math.max(...ev.map(e=>e[2])),now=s/40*TMAX;
+    const ox=96,pw=W-ox-16,X=t=>ox+t/TMAX*pw,lanes={copy:60,gpu:130};
+    svg.appendChild(el('text',{x:12,y:lanes.copy+20,'font-size':13,fill:'var(--ink)'},'copy engine'));
+    svg.appendChild(el('text',{x:12,y:lanes.gpu+20,'font-size':13,fill:'var(--ink)'},'GPU (kernel)'));
+    ev.forEach(e=>{if(e[1]>now)return;const x2=X(Math.min(e[2],now));svg.appendChild(el('rect',{x:X(e[1]),y:lanes[e[0]],width:Math.max(2,x2-X(e[1])),height:30,rx:4,fill:e[4]}));if(e[0]==='gpu'&&x2-X(e[1])>26)svg.appendChild(el('text',{x:X(e[1])+6,y:lanes.gpu+20,'font-size':13,fill:'#fff',stroke:'none'},e[3]));});
+    svg.appendChild(el('line',{x1:X(Math.min(now,end)),y1:40,x2:X(Math.min(now,end)),y2:180,stroke:'var(--ink)','stroke-dasharray':'3 3'}));
+    svg.appendChild(el('text',{x:ox,y:30,'font-size':13,fill:'var(--mute)'},tr('H = copy ขาไป, K = kernel, D = copy ขากลับ','H = upload, K = kernel, D = download')));
+    if(now>=end)svg.appendChild(el('text',{x:ox,y:212,'font-size':14,'font-weight':600,fill:'var(--ink)'},tr(`เสร็จที่เวลา ${end.toFixed(1)} หน่วย`,`Finished at time ${end.toFixed(1)}`)));
+    return mode?tr('สั่ง H ทุกก้อนก่อน: copy engine ไม่โดนขวาง','All uploads are issued first: nothing blocks the copy engine')
+               :tr('D ของก้อนก่อนต้องรอ kernel และขวาง H ของก้อนถัดไป','Each D waits for its kernel and blocks the next chunk\'s H');
+  },RM?300:160,40);
+  document.querySelectorAll('#smode button').forEach(b=>b.onclick=()=>{mode=+b.dataset.m;document.querySelectorAll('#smode button').forEach(x=>x.classList.toggle('on',x===b));players.gantt.reset();});
+}
+
+// results bars + race
+{
+  const V=[['CPU',0.83,20799,'var(--mute)'],['v0',111,154.5,'var(--bl)'],['v1',146,117.6,'var(--bl)'],['v2',75,229.8,'var(--rd)'],['v3',385,44.7,'var(--gr)'],['v4',388,44.3,'var(--gr)']];
+  const gb=document.getElementById('gbars'),st=document.getElementById('racest');
+  let last=null;
+  const show=f=>{last=f;gb.innerHTML=V.map((v,q)=>`<div class="bar"><span>${v[0]}</span><div class="t"><i style="width:${(f?f[q]:v[1]/388)*100}%;background:${v[3]}"></i></div><span class="v">${f?(f[q]>=1?tr('เสร็จ','done'):Math.round(f[q]*100)+'%'):v[1]+' GCUPS'}</span></div>`).join('');};
+  show();redraw.push(()=>show(last));
+  let raf=0;
+  document.getElementById('race').onclick=()=>{
+    cancelAnimationFrame(raf);const t0=performance.now();const slow=50;
+    const step=ts=>{const ms=(ts-t0)/slow;const f=V.map(v=>Math.min(1,ms/v[2]));show(f);st.textContent=tr(`ผ่านไป ${ms.toFixed(1)} ms ของเวลาจริง`,`${ms.toFixed(1)} ms of real time`);if(ms<V[0][2]&&ms<300)raf=requestAnimationFrame(step);else{st.textContent=tr('GPU ทุกเวอร์ชันเสร็จแล้ว ส่วน CPU ต้องใช้ 20.8 วินาที','Every GPU version has finished; the CPU needs 20.8 s');setTimeout(()=>show(),2500);}};
+    raf=requestAnimationFrame(step);
+  };
+}
+
+// speedup chart
+{
+  const Ls=[128,256,512,1024,2048],S={v0:[66,113,153,159,135],v1:[78,131,187,205,177],v2:[64,83,91,96,91],v3:[221,279,395,437,465],v4:[138,336,411,451,470]};
+  const col={v0:'var(--bl)',v1:'var(--mute)',v2:'var(--rd)',v3:'var(--gr)',v4:'var(--or)'};
+  document.getElementById('spdkey').innerHTML=Object.keys(S).map(k=>`<span><i style="background:${col[k]}"></i>${k}</span>`).join('');
+  const svg=document.querySelector('#spd svg');
+  const draw=()=>{const W=svg.clientWidth,Hh=svg.clientHeight;svg.innerHTML='';const ml=48,mr=16,mt=16,mb=34,pw=W-ml-mr,ph=Hh-mt-mb;
+    const X=q=>ml+q/(Ls.length-1)*pw,Y=v=>mt+ph-v/500*ph;
+    [0,100,200,300,400,500].forEach(v=>{svg.appendChild(el('line',{x1:ml,x2:W-mr,y1:Y(v),y2:Y(v),stroke:'var(--line)'}));svg.appendChild(el('text',{x:ml-8,y:Y(v)+4,'text-anchor':'end','font-size':13,fill:'var(--mute)'},v+'×'));});
+    Ls.forEach((L,q)=>{if(W<420&&q%2)return;svg.appendChild(el('text',{x:X(q),y:Hh-12,'text-anchor':'middle','font-size':13,fill:'var(--mute)'},L));});
+    for(const k in S){svg.appendChild(el('polyline',{points:S[k].map((v,q)=>`${X(q)},${Y(v)}`).join(' '),fill:'none',stroke:col[k],'stroke-width':k==='v3'||k==='v4'?3:2}));S[k].forEach((v,q)=>svg.appendChild(el('circle',{cx:X(q),cy:Y(v),r:3.5,fill:col[k]})));}
+    svg.appendChild(el('text',{x:X(4)-4,y:Y(470)-10,'text-anchor':'end','font-size':13,'font-weight':600,fill:'var(--ink)'},'470×'));};
+  const ro4=new ResizeObserver(draw);ro4.observe(svg);
+}
+
+// use case
+{
+  const hits=[[1,1874,['สำเนา กลายพันธุ์ 5%','copy, 5% mutated'],1],[2,1713,['สำเนา กลายพันธุ์ 10%','copy, 10% mutated'],1],[3,1521,['สำเนา กลายพันธุ์ 20%','copy, 20% mutated'],1],[4,1308,['สำเนา กลายพันธุ์ 30%','copy, 30% mutated'],1],[5,1055,['สำเนา กลายพันธุ์ 40%','copy, 40% mutated'],1],[6,786,['ชิ้นส่วน 250 ตัว ฝังในลำดับสุ่ม','250-base fragment inside random DNA'],1],[7,539,['ลำดับสุ่ม rand004615','random rand004615'],0],[8,536,['ลำดับสุ่ม rand008875','random rand008875'],0],[9,534,['ลำดับสุ่ม rand019098','random rand019098'],0],[10,530,['ลำดับสุ่ม rand001777','random rand001777'],0]];
+  const table=()=>{document.querySelector('#hits tbody').innerHTML=hits.map(h=>`<tr><td>${h[0]}</td><td>${h[1]}</td><td style="text-align:left;white-space:normal">${h[3]?`<b style="color:var(--gr)">${tr('ญาติที่ซ่อนไว้','hidden relative')}</b> `:''}${tr(h[2][0],h[2][1])}</td></tr>`).join('');};
+  table();
+  const ub=document.getElementById('ucbars'),st=document.getElementById('ucst');
+  let g1=1,c1=1;
+  const show=(g,c)=>{g1=g;c1=c;ub.innerHTML=[['GPU',g,'var(--gr)'],['CPU',c,'var(--mute)']].map(r=>`<div class="bar"><span>${r[0]}</span><div class="t"><i style="width:${r[1]*100}%;background:${r[2]}"></i></div><span class="v">${r[1]>=1?tr('เสร็จ','done'):Math.round(r[1]*100)+'%'}</span></div>`).join('');};
+  show(1,1);redraw.push(()=>{table();show(g1,c1);});
+  let raf=0;
+  document.getElementById('ucrace').onclick=()=>{cancelAnimationFrame(raf);const t0=performance.now();
+    const step=ts=>{const ms=ts-t0;show(Math.min(1,ms/55.9),Math.min(1,ms/24100));st.textContent=tr(`${(ms/1000).toFixed(1)} วินาที`,`${(ms/1000).toFixed(1)} s`);if(ms<24100)raf=requestAnimationFrame(step);else st.textContent=tr('CPU เพิ่งเสร็จ หลัง GPU 24 วินาที','The CPU just finished, 24 s after the GPU');};
+    raf=requestAnimationFrame(step);};
+}
+
+// code tabs
+{
+  const C=[
+   ['v0','// one block per pair; sweep anti-diagonals k = i + j\nfor (int k = 2; k <= n + m; ++k) {\n  int i_lo = max(1, k - m), i_hi = min(n, k - 1);\n  for (int i = i_lo + threadIdx.x; i <= i_hi; i += blockDim.x) {\n    int j = k - i;\n    int s = (a[i-1] == b[j-1]) ? 2 : -1;\n    int h_diag = (i > 1 && j > 1) ? prev2[i-1] : 0;\n    int h_up   = (i > 1) ? prev1[i-1] : 0;\n    int h_left = (j > 1) ? prev1[i]   : 0;\n    int h = max(0, h_diag + s);\n    h = max(h, h_up - 2);  h = max(h, h_left - 2);\n    cur[i] = h;  best = max(best, h);\n  }\n  __syncthreads();                       // wait for the whole diagonal\n  int* t = prev2; prev2 = prev1; prev1 = cur; cur = t;   // rotate\n}\natomicMax(&scores[pair], best);',
+    [['หนึ่ง block ต่อหนึ่งคู่ ไล่ k ทีละเส้นทแยง','One block per pair, sweeping k one anti-diagonal at a time.'],
+     ['<code>i_lo..i_hi</code> คือแถวที่มีอยู่จริงบนเส้น k แต่ละ thread รับแถวห่างกัน 128','<code>i_lo..i_hi</code> are the rows that exist on diagonal k; each thread takes every 128th row.'],
+     ['เช็ก <code>i &gt; 1</code>, <code>j &gt; 1</code> แทนการเก็บแถว/คอลัมน์ 0 จึงไม่ต้องเตรียมค่าเริ่มต้นในบัฟเฟอร์','The <code>i &gt; 1</code>, <code>j &gt; 1</code> tests replace storing row/column 0, so the buffers never need initialising.'],
+     ['<code>__syncthreads()</code> รอให้ทั้งเส้นเสร็จ แล้วหมุน 3 พอยน์เตอร์','<code>__syncthreads()</code> waits for the whole diagonal, then the three pointers rotate.'],
+     ['<code>prev2/prev1/cur</code> อยู่ใน global memory','<code>prev2/prev1/cur</code> live in global memory.']]],
+   ['v1','extern __shared__ int smem[];          // 3 * (max_a + 1) ints\nint* prev2 = smem;\nint* prev1 = smem + stride;\nint* cur   = smem + 2 * stride;\n// ... same loop as v0 ...\n\n// host: allow > 48 KB of shared memory if needed\ncudaFuncSetAttribute(sw_kernel_v1,\n    cudaFuncAttributeMaxDynamicSharedMemorySize, bytes);\nsw_kernel_v1<<<n_pairs, 128, bytes>>>(d);',
+    [['เปลี่ยนแค่ที่อยู่ของ 3 บัฟเฟอร์ เป็น shared memory ขนาดกำหนดตอน launch','Only the location of the three buffers changes: dynamic shared memory sized at launch.'],
+     ['thread ที่ติดกันใช้ word ที่ติดกัน จึงไม่มี bank conflict','Neighbouring threads use neighbouring words, so there are no bank conflicts.'],
+     ['ถ้าเกิน 48 KB ต้องขอสิทธิ์ใช้เพิ่มด้วย <code>cudaFuncSetAttribute</code> (Week 5)','Above 48 KB the kernel opts in with <code>cudaFuncSetAttribute</code> (Week 5).'],
+     ['ข้อแลก: shared memory จำกัดให้รันได้แค่ 7 block ต่อ SM','Trade-off: shared memory limits the GPU to 7 blocks per SM.']]],
+   ['v2','__constant__ int c_score[5 * 5];      // filled once with cudaMemcpyToSymbol\n\n// v1:  int s = (a[i-1] == b[j-1]) ? 2 : -1;\n// v2:\nint s = c_score[a[i-1] * 5 + b[j-1]];   // each thread: a different entry',
+    [['ตารางคะแนนอยู่ใน constant memory เปลี่ยนเป็นเมทริกซ์อื่น (เช่น BLOSUM) ได้โดยไม่ต้องแก้ kernel','The score table lives in constant memory, so another matrix (e.g. BLOSUM) needs no kernel change.'],
+     ['แต่ละ thread อ่านคนละช่อง การอ่านจึงถูกแยกทำทีละช่อง','Each thread reads a different entry, so the reads are serialised.'],
+     ['ผลคือช้าลง 2 เท่า ซึ่งตรงกับคำเตือนในสไลด์ Week 5','Result: 2× slower, exactly what the Week 5 slides warn about.']]],
+   ['v3','for (int s = 0; s < m + 31; ++s) {\n  int j = s - lane + 1;                          // staircase\n  int from_above = __shfl_up_sync(FULL, last, 1); // from lane-1\n  if (lane == 0) from_above = row_above_strip(j);\n  if (active) {\n    int diag = up_prev, up = from_above, h;\n    for (int r = 0; r < 4; ++r) {               // 4 rows per lane\n      int left = h_left[r];\n      h = max(0, diag + (ca[r] == b[j-1] ? 2 : -1));\n      h = max(h, max(up, left) - 2);\n      h_left[r] = h;  diag = left;  up = h;\n    }\n    last = h;\n    if (lane == 31) row_buf[j] = h;   // bottom row -> next strip\n  }\n  up_prev = from_above;\n  __syncwarp();\n}\nfor (int off = 16; off > 0; off >>= 1)          // warp max\n  best = max(best, __shfl_down_sync(FULL, best, off));',
+    [['หนึ่ง warp ต่อหนึ่งคู่ lane t คิดคอลัมน์ <code>j = s − t + 1</code> จึงเกิดเป็นขั้นบันได','One warp per pair; lane t computes column <code>j = s − t + 1</code>, which makes the staircase.'],
+     ['<code>__shfl_up_sync</code> รับค่าแถวบนจาก lane ข้างบนผ่าน register ส่วนค่านั้นในรอบก่อนหน้าก็คือค่าทแยง','<code>__shfl_up_sync</code> brings the row-above value from the lane above through registers; last step\'s value is the diagonal term.'],
+     ['4 แถวต่อ lane (thread coarsening) ทำให้ shuffle/โหลด/sync ครั้งเดียวได้ 4 ช่อง','Four rows per lane (thread coarsening): one shuffle, load and sync serve four cells.'],
+     ['lane 31 ฝากแถวล่างสุดไว้ให้แถบถัดไป แล้วหาค่าสูงสุดด้วย shuffle (Week 7/9)','Lane 31 leaves the bottom row for the next strip; the maximum is a shuffle reduction (Weeks 7 and 9).'],
+     ['ไม่มี <code>__syncthreads()</code> เลย จึงได้เร็วขึ้น 2.69×','No <code>__syncthreads()</code> at all, hence 2.69× faster.']]],
+   ['v4','// breadth-first: all uploads, then all kernels, then all downloads\nfor (c in chunks) cudaMemcpyAsync(d_in + off[c], h_pinned + off[c], ..., H2D, stream[c % 3]);\nfor (c in chunks) launch_v3(view_of(c), scratch_of(c), stream[c % 3]);\nfor (c in chunks) cudaMemcpyAsync(h_scores + p0[c], d_scores + p0[c], ..., D2H, stream[c % 3]);',
+    [['ใช้ kernel ของ v3 แต่แบ่ง batch ใหญ่เป็นก้อนละ ≥1024 คู่ บน 3 streams ด้วยหน่วยความจำแบบ pinned','The v3 kernel, with large batches split into chunks of ≥1024 pairs on 3 streams from pinned memory.'],
+     ['สั่งแบบ breadth-first เพราะการ์ดมี copy engine ตัวเดียว (Week 8)','Issued breadth-first because the card has one copy engine (Week 8).'],
+     ['ก้อนเล็กเกินไปทำให้ GPU ว่าง ครั้งแรกจึงช้ากว่า v3 ถึง 8 เท่า','Chunks that are too small leave the GPU idle: the first try was up to 8× slower than v3.'],
+     ['สุดท้ายเร็วขึ้น 1–4% เพราะการ copy ใช้เวลาแค่ 3.4%','Final gain 1–4%, because copies take only 3.4% of the time.']]]
+  ];
+  const tabs=document.getElementById('ctabs'),src=document.getElementById('csrc'),exp=document.getElementById('cexp');
+  let cur=3;
+  tabs.innerHTML=C.map((c,q)=>`<button data-q="${q}">${c[0]}</button>`).join('');
+  const sel=q=>{cur=q;src.textContent=C[q][1];exp.innerHTML=`<h3 style="margin-top:0">${tr('อธิบาย','About')} ${C[q][0]}</h3><ol class="x">${C[q][2].map(x=>`<li>${tr(x[0],x[1])}</li>`).join('')}</ol>`;tabs.querySelectorAll('button').forEach(b=>b.classList.toggle('on',+b.dataset.q===q));};
+  tabs.onclick=e=>{const b=e.target.closest('button');if(b)sel(+b.dataset.q);};
+  sel(3);redraw.push(()=>sel(cur));
+  document.getElementById('copy').onclick=async()=>{const st=document.getElementById('copyst');try{await navigator.clipboard.writeText(src.textContent);st.textContent=tr('คัดลอกแล้ว','Copied');}catch(e){st.textContent=tr('คัดลอกไม่ได้ ลากเลือกข้อความแทน','Copy failed; select the text instead');}};
+}
+
+setLang(LANG);
+}
+</script>
+</body>
+</html>
