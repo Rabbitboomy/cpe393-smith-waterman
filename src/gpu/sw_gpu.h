@@ -12,6 +12,10 @@
 GpuResult sw_gpu_v0(const sw::PackedBatch& hb, int* scores_host);  // naive anti-diagonal, global memory  (Titiwut)
 GpuResult sw_gpu_v1(const sw::PackedBatch& hb, int* scores_host);  // + shared memory                     (Titiwut)
 GpuResult sw_gpu_v2(const sw::PackedBatch& hb, int* scores_host);  // + constant-memory scoring table     (Titiwut)
-GpuResult sw_gpu_v3(const sw::PackedBatch& hb, int* scores_host);  // + warp shuffle                      (Puwanut)
-GpuResult sw_gpu_v4(const sw::PackedBatch& hb, int* scores_host);  // + streams, batch pipelining         (Puwanut)
-// Stage two (tiled single long pair) gets its own entry here when Hein starts it.
+GpuResult sw_gpu_v3(const sw::PackedBatch& hb, int* scores_host);  // warp per pair, warp shuffle (from v1)(Titiwut)
+GpuResult sw_gpu_v4(const sw::PackedBatch& hb, int* scores_host);  // v3 kernel + streams, chunk pipeline (Titiwut)
+
+// v3 kernel on a (sub)batch already on the device (used by v3 and v4).
+// row_scratch: (max_b + 1) ints per pair of the batch, from v3_row_scratch().
+int* v3_row_scratch(const DeviceBatch& whole);
+void launch_v3(const DeviceBatch& d, int* row_scratch, cudaStream_t stream);
