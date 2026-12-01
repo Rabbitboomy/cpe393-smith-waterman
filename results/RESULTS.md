@@ -28,22 +28,31 @@ The proposal expected 10–50×; the result is far higher because the baseline i
 ## What each optimization did (kernel time, 4096 × 2048 unless noted)
 
 **v0 → v1, shared memory: 1.31× faster** (152.5 → 116.1 ms). The three rotating diagonals move from global to
-shared memory. The gain grows with batch size (1.15× at 256×512, 1.32× at 4096×1024): with a small batch v0's
-global scratch is small enough to stay in cache, with a large one it is not (4096 pairs × 3 × 2049 × 4 B ≈ 100 MB).
-_Confirm with Nsight Compute: L2 hit rate and DRAM throughput, v0 vs v1._
+shared memory. The gain grows with batch size (1.15× at 256×512, 1.32× at 4096×1024). Nsight Compute (1024×1024) shows v0 is
+bound by the cache hierarchy, not by DRAM: L1 throughput 79%, L2 throughput 64%, DRAM only 0.5% (the ≈13 MB scratch
+stays in L2). v1 moves that traffic into shared memory (L2 throughput 64% → 0.7%) and the average wait between two
+instructions of a warp falls from 15.0 to 8.5 cycles, even though shared memory lowers occupancy (100% → 58%
+theoretical, 7 blocks/SM). The larger gain at 4096×2048 is consistent with v0's ≈100 MB scratch no longer fitting
+in L2, but that size was not profiled.
 
 **v1 → v2, constant-memory score table: 0.51× (2× SLOWER)** (116.1 → 227.9 ms). A negative result we keep on
 purpose. The constant cache is fast only when all threads of a warp read the same address (broadcast); here each
 thread looks up its own (a_i, b_j) entry, so a warp's reads are split into several serialized accesses, replacing a
 single compare instruction. The table only buys flexibility (arbitrary substitution matrices), not speed.
-_Confirm with Nsight Compute: constant-cache / "IMC miss" stall reasons for v2._
+Nsight Compute confirms it: instructions per cycle halve (3.13 → 1.48), eligible warps per scheduler drop from 2.42 to
+0.46, and 68% of the 18.4 stall cycles per instruction are "short scoreboard" waits on MIO operations, the path
+indexed constant loads take when a warp's addresses differ. The instruction count barely changes (1.41 G → 1.44 G),
+so the slowdown is waiting, not extra work.
 
 **v1 → v3, warp shuffle and a new mapping: 2.69× faster** (116.1 → 43.1 ms). One warp per pair; lane t owns 4 rows
 of a 128-row strip and runs one step behind lane t−1; the value from the row above arrives by `__shfl_up_sync`
 (register to register). This removes v1's `__syncthreads()` after every anti-diagonal (≈ n + m block barriers per
 pair) and the shared-memory traffic; 4 rows per lane let one shuffle and one load serve 4 cells. v3 scores by
 comparison because v2 showed the table is slower. Speedup over v1 grows with work: 1.78× (256×512), 2.05×
-(1024×1024), 2.69× (4096×2048).
+(1024×1024), 2.69× (4096×2048). Nsight Compute (1024×1024): v3 executes **half the instructions** of v1
+(0.70 G vs 1.41 G; no per-diagonal barrier and loop bookkeeping, one shuffle/load per 4 cells), at a slightly higher
+IPC (3.32 vs 3.13) and full theoretical occupancy (no shared memory). Its branch efficiency is 79% (vs 96%) because of
+the wavefront ramp-in/ramp-out at each strip edge, which is the next thing to optimize.
 _Design iteration worth one sentence in the report:_ a first v3 (1 row per lane, constant table, row buffer in shared
 memory) was 2–3× slower than v1 at large sizes; fixing those three points gave the version above.
 
@@ -54,7 +63,31 @@ time (44.7 − 43.1 = 1.5 ms), so hiding them can save at most that much (Amdahl
 lengths ≥ 512 (20% at length 256, a sub-millisecond run where noise is large). At 4096×128 v4 is slower (0.59 vs 0.37 ms) because stream/event overhead dominates sub-millisecond runs.
 Smith-Waterman is compute-bound (O(n·m) work on O(n+m) data). Hardware note: the GPU has one copy engine, so H2D and
 D2H cannot overlap each other; a first depth-first version of v4 serialized the chunks for exactly that reason.
-_Confirm with Nsight Systems timeline (`nsys_v4`): copies overlapping kernels._
+Nsight Systems (4096×1024, last timed run): the 4 chunk kernels run on 3 streams with up to 3 at once (20.4 ms of
+kernel time inside a 10.8 ms span), and all uploads take 0.40 ms (≈4% of the span). The uploads finished before the
+first kernel started, so no copy/compute overlap was visible in this trace; v4's small gain over v3 is therefore more
+likely due to pinned host memory (v3 copies from pageable memory) and concurrent chunk kernels filling each other's
+tail than to hidden transfers. Either way the ceiling is the ≈4% that transfers cost.
+
+## Profiler summary (Nsight Compute, 1024 pairs × 1024, one kernel launch each)
+
+Nsight locks clocks to base frequency, so durations are longer than in the benchmark; compare ratios, not absolutes.
+Reports: `results/nsight/ncu_v*.ncu-rep` (open in Nsight Compute) and `ncu_v*.txt` (text export).
+
+| Metric | v0 | v1 | v2 | v3 |
+|---|---|---|---|---|
+| Duration (ms, base clocks) | 14.40 | 12.08 | 27.69 | 5.74 |
+| Executed instructions (G) | 1.52 | 1.41 | 1.44 | 0.70 |
+| Instructions per cycle | 2.89 | 3.13 | 1.48 | 3.32 |
+| Warp cycles per issued instruction | 15.0 | 8.5 | 18.4 | 8.0 |
+| Eligible warps per scheduler | 3.21 | 2.42 | 0.46 | 3.98 |
+| L1/TEX throughput (% of peak; incl. shared memory) | 79 | 92 | 42 | 32 |
+| L2 throughput (% of peak) | 64 | 0.7 | 0.3 | 6.9 |
+| DRAM throughput (% of peak) | 0.5 | 0.4 | 0.4 | 0.5 |
+| Occupancy, theoretical / achieved (%) | 100 / 90 | 58 / 55 | 58 / 57 | 100 / 55 |
+| Branch efficiency (%) | 96 | 96 | 96 | 79 |
+
+Nsight Systems: `results/nsight/nsys_v4.nsys-rep` (timeline) and `nsys_v4_stats.txt`.
 
 ## Scaling observations
 - Small batches underuse the GPU: at 256 pairs v3 has only 256 warps (≈ 10 per SM), so 256×2048 reaches

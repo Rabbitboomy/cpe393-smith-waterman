@@ -8,9 +8,7 @@ CPE 393 GPU Programming final project — team **WaWaWeeWa**
 | Titiwut Phokaeo | 66070503428 | Repository setup, shared interface, CPU reference, all CUDA kernels v0–v4, benchmark and plotting scripts, measurements and profiling |
 | Puwanut Theeranuluk | 66070503477 | Report: introduction, setup, results, conclusion and assembly (Overleaf); results slides _(confirm before submission)_ |
 
-> **Team members: start with [TEAM.md](TEAM.md)** — setup, rules, task list and schedule.
->
-> Sections marked _TODO_ are filled in before submission.
+Results: [`results/RESULTS.md`](results/RESULTS.md) — up to **470× faster** than one CPU core (4096 pairs × 2048 bases), all GPU scores identical to the CPU reference.
 
 ## Goal
 
@@ -127,7 +125,18 @@ host-device transfers, `kernel_ms` does not. A quick check: `python bench/bench.
 
 ## Benchmark hardware
 
-_TODO: fill from `devinfo` on the headline machine (RTX 5060 Laptop GPU), plus CPU model, OS, driver, CUDA version, compiler flags._
+All reported numbers come from one laptop:
+
+| | |
+|---|---|
+| GPU | NVIDIA GeForce RTX 5060 Laptop GPU (Blackwell, compute capability 12.0, 26 SMs, 8 GB, 1 copy engine) |
+| Driver / CUDA | 610.74 / CUDA 13.3 (nvcc V13.3.73) |
+| CPU | Intel x86-64, family 6 model 183 (Raptor Lake class), 28 hardware threads; the baseline uses one core |
+| OS / host compiler | Windows 11 / MSVC 19.44 (VS Build Tools 2022), CMake 4.4, Ninja 1.13 |
+| Flags | nvcc `-O3 -lineinfo`, targets sm_75/86/89/120; host `/O2` (CMake Release) |
+
+Full output of `devinfo` and the benchmark environment: `results/env_NVIDIA_GeForce_RTX_5060_Laptop_GPU.txt`.
+Results and their interpretation: [`results/RESULTS.md`](results/RESULTS.md). Profiler reports: `results/nsight/`.
 
 ## Team workflow
 
