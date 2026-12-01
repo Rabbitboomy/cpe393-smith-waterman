@@ -123,6 +123,12 @@ output (exact match), and writes `results/bench_raw_<GPU>.csv` (every run), `res
 (medians, GCUPS, speedup) and `results/env_<GPU>.txt`. Reported values are medians of 5 runs; `total_ms` includes
 host-device transfers, `kernel_ms` does not. A quick check: `python bench/bench.py --quick`.
 
+**Other GPUs (CPE Slurm cluster).** `cluster/bench.sbatch` builds with the cluster's `cuda/12.2` module and runs the
+same sweep inside a job (RTX 4090 by default; `sbatch -p gpu3060 --gres=gpu:rtx3060:1 cluster/bench.sbatch` for the
+RTX 3060). Each GPU writes its own `results/bench_summary_<GPU>.csv`; compare them with
+`python bench/compare_gpus.py results/bench_summary_*.csv`. These runs are a cross-architecture comparison only;
+headline numbers are from the laptop.
+
 ## Use case: database search
 
 The main real-world use of Smith-Waterman is searching a sequence database for the entries most similar to a
